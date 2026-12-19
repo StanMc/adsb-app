@@ -46,6 +46,7 @@
     .catch(function () { status.textContent = 'proxy offline'; });
 
   function start() {
+    if (!select.value) { status.textContent = "feeds not loaded yet"; return; }
     audio.src = base + '/stream/' + select.value;
     audio.volume = volume.value / 100;
     status.textContent = 'connecting…';

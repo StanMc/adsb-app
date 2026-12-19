@@ -113,7 +113,7 @@ class Hub:
                     backoff = 2
                     log(f"{self.mount}: upstream connected")
                     while self.listener_count() > 0:
-                        chunk = resp.read(4096)
+                        chunk = resp.read1(4096)  # flush promptly, dont wait to fill
                         if not chunk:
                             break
                         self.bytes_total += len(chunk)
@@ -145,6 +145,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        # Panel is served from :8080, proxy is :8081 -> cross-origin fetch.
+        # Binds are localhost+Tailscale only, so * is safe here.
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(data)
 
@@ -177,6 +180,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "audio/mpeg")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Connection", "close")
             self.end_headers()
             while True:
