@@ -1,5 +1,100 @@
 "use strict";
 
+
+// ---- Aircraft category classification (Dec 19, 2026, Stan's choice) ----
+// Pure function: maps feed fields to a display category for marker color.
+// Order matters: emergency > ground > military > helicopter > airliner >
+// bizjet/turboprop > light GA > unknown. Military identification is
+// conservative (known military types/descriptions/callsign prefixes);
+// anything ambiguous falls back to its size category, never military.
+var MilitaryTypes = {
+        'C17':1,'C5M':1,'C130':1,'C30J':1,'C295':1,'K35R':1,'KC10':1,
+        'KC46':1,'F15':1,'F16':1,'F18':1,'FA18':1,'F22':1,'F35':1,
+        'A10':1,'B52':1,'B1':1,'B2':1,'E3TF':1,'E3CF':1,'E6':1,'E2':1,
+        'P8':1,'P3':1,'C40':1,'C32':1,'C2':1,'H60':1,'UH60':1,'H47':1,
+        'CH47':1,'AH64':1,'V22':1,'T38':1,'MQ9':1,'RQ4':1,'U2':1,
+        'C37':1
+};
+var HelicopterTypes = {
+        'EC30':1,'EC35':1,'EC45':1,'EC55':1,'AS32':1,'AS50':1,'AS55':1,
+        'AS65':1,'B06':1,'B212':1,'B407':1,'B412':1,'B429':1,'B505':1,
+        'R22':1,'R44':1,'R66':1,'S76':1,'S92':1,'A109':1,'A139':1,
+        'A169':1,'A189':1,'MD52':1,'MD60':1,'H500':1,'UH1':1,'H125':1,
+        'H130':1,'H145':1,'H160':1,'H175':1,'H215':1,'H225':1
+};
+var BizjetTurbopropTypes = {
+        'GLF2':1,'GLF3':1,'GLF4':1,'GLF5':1,'GLF6':1,'GLEX':1,'GL5T':1,
+        'GL7T':1,'GA5C':1,'G280':1,'CL30':1,'CL35':1,'CL60':1,'C25A':1,
+        'C25B':1,'C25C':1,'C510':1,'C525':1,'C550':1,'C560':1,'C56X':1,
+        'C650':1,'C68A':1,'C700':1,'C750':1,'E50P':1,'E545':1,'E550':1,
+        'F2TH':1,'F900':1,'FA50':1,'FA7X':1,'FA8X':1,'H25B':1,'LJ31':1,
+        'LJ35':1,'LJ40':1,'LJ45':1,'LJ55':1,'LJ60':1,'LJ70':1,'LJ75':1,
+        'PRM1':1,'BE40':1,'SF50':1,'EA50':1,'PC24':1,
+        // turboprops
+        'PC12':1,'C208':1,'C408':1,'B190':1,'BE99':1,'BE20':1,'B350':1,
+        'BE9L':1,'DHC6':1,'SW4':1,'F406':1,'P46T':1,'TBM7':1,'TBM8':1,
+        'TBM9':1,'AT43':1,'AT45':1,'AT72':1,'AT75':1,'AT76':1,'DH8A':1,
+        'DH8B':1,'DH8C':1,'DH8D':1,'SF34':1,'JS32':1,'JS41':1,'E120':1
+};
+function classifyAircraft(a) {
+        a = a || {};
+        var t = (a.t || a.icaotype || '').toUpperCase();
+        var desc = (a.desc || '').toLowerCase();
+        var flight = (a.flight || '').trim().toUpperCase();
+        var cat = (a.category || '').toUpperCase();
+        var squawk = String(a.squawk || '');
+
+        if (squawk === '7500' || squawk === '7600' || squawk === '7700')
+                return 'emergency';
+
+        // Bridge writes altitude 0 for "ground"; a fast roll is airborne
+        // business, so only treat 0 as ground at taxi-like speeds.
+        if (a.altitude === 'ground' ||
+            (a.altitude === 0 && (a.speed == null || a.speed < 80)))
+                return 'ground';
+        if (cat === 'C1' || cat === 'C2')
+                return 'ground';
+
+        if ((MilitaryTypes[t] === 1) ||
+            /c-17|c-5 |c-130|c-30j|kc-135|kc-46|uh-60|black hawk|ch-47|chinook|ah-64|apache|f-16|f-18|f-22|f-35|b-52|p-8 poseidon|e-3 sentry|v-22|osprey/.test(desc) ||
+            /^(RCH|SAM|PAT|EVAC|CNV|GOLD|REACH|VV|VMFA|VMM|HMLA|AF1|AF2)\d/.test(flight))
+                return 'military';
+
+        if (t === 'BALL' || t === 'SERV' || t === 'ZZZZ')
+                return 'unknown';
+        if (HelicopterTypes[t] === 1 || cat === 'A7' ||
+            /helicopter|ec135|ec145|h125|h130|h145|as350|bell 4|bell 2|sikorsky s-76/.test(desc))
+                return 'heli';
+
+        // Airliner types first, then known bizjet/turboprop types (a
+        // Challenger may broadcast category A3), then size category.
+        if (/^(B73|B74|B75|B76|B77|B78|B38M|B39M|A31|A32|A33|A34|A35|A38|A20N|A21N|BCS1|BCS3|CRJ|E135|E145|E170|E190|E195|E75L|MD11|DC10|B712|A306|A310)/.test(t))
+                return 'airliner';
+
+        if (BizjetTurbopropTypes[t] === 1 ||
+            /gulfstream|global express|challenger|citation|learjet|falcon|phenom|praetor|king air|pilatus pc-12|caravan|tbm/.test(desc))
+                return 'bizjet';
+
+        if (cat === 'A3' || cat === 'A4' || cat === 'A5')
+                return 'airliner';
+
+        // Known light-GA types beat a stray A2 emitter category.
+        if (/^(C15|C17|C18|C20|C72|C82|P28|P32|PA1|PA2|PA3|SR2|DA4|M20|BE3|BE5|BE6|RV|COZY|PIAT)/.test(t))
+                return 'ga';
+
+        if (cat === 'A2')
+                return 'bizjet';
+
+        if (cat === 'A1' || t !== '' ||
+            /cessna 1|cessna 2|piper|sr20|sr22|cirrus|diamond|mooney|beechcraft bonanza|beechcraft baron/.test(desc))
+                return 'ga';
+
+        return 'unknown';
+}
+if (typeof module !== 'undefined' && module.exports) {
+        module.exports = { classifyAircraft: classifyAircraft };
+}
+
 function PlaneObject(icao) {
 	// Info about the plane
         this.icao      = icao;
@@ -249,75 +344,45 @@ PlaneObject.prototype.clearLines = function() {
 };
 
 PlaneObject.prototype.getMarkerColor = function() {
-        // Emergency squawks override everything else
-        if (this.squawk in SpecialSquawks)
-                return SpecialSquawks[this.squawk].markerColor;
+        // Color by aircraft category (Dec 19, 2026), not altitude.
+        var category = classifyAircraft({
+                t: this.icaotype, desc: this.desc, category: this.category,
+                flight: this.flight, squawk: this.squawk,
+                altitude: this.altitude, speed: this.speed
+        });
+        var base = ColorByCategory[category] || ColorByCategory.unknown;
+        var h = base.h, s = base.s, l = base.l;
 
-        var h, s, l;
-
-        if (this.altitude === null) {
-                h = ColorByAlt.unknown.h;
-                s = ColorByAlt.unknown.s;
-                l = ColorByAlt.unknown.l;
-        } else if (this.altitude === "ground") {
-                h = ColorByAlt.ground.h;
-                s = ColorByAlt.ground.s;
-                l = ColorByAlt.ground.l;
-        } else {
-                s = ColorByAlt.air.s;
-                l = ColorByAlt.air.l;
-
-                // find the pair of points the current altitude lies between,
-                // and interpolate the hue between those points
-                var hpoints = ColorByAlt.air.h;
-                h = hpoints[0].val;
-                for (var i = hpoints.length-1; i >= 0; --i) {
-                        if (this.altitude > hpoints[i].alt) {
-                                if (i == hpoints.length-1) {
-                                        h = hpoints[i].val;
-                                } else {
-                                        h = hpoints[i].val + (hpoints[i+1].val - hpoints[i].val) * (this.altitude - hpoints[i].alt) / (hpoints[i+1].alt - hpoints[i].alt)
-                                }
-                                break;
-                        }
-                }
-        }
-
-        // If we have not seen a recent position update, change color
+        // If we have not seen a recent position update, pale it out
         if (this.seen_pos > 15) {
-                h += ColorByAlt.stale.h;
-                s += ColorByAlt.stale.s;
-                l += ColorByAlt.stale.l;
+                h += ColorByCategory.stale.h;
+                s += ColorByCategory.stale.s;
+                l += ColorByCategory.stale.l;
         }
 
-        // If this marker is selected, change color
-        if (this.selected){
-                h += ColorByAlt.selected.h;
-                s += ColorByAlt.selected.s;
-                l += ColorByAlt.selected.l;
+        // If this marker is selected, brighten it (outline also thickens)
+        if (this.selected) {
+                h += ColorByCategory.selected.h;
+                s += ColorByCategory.selected.s;
+                l += ColorByCategory.selected.l;
         }
 
-        // If this marker is a mlat position, change color
+        // If this is a mlat position, darken it
         if (this.position_from_mlat) {
-                h += ColorByAlt.mlat.h;
-                s += ColorByAlt.mlat.s;
-                l += ColorByAlt.mlat.l;
+                h += ColorByCategory.mlat.h;
+                s += ColorByCategory.mlat.s;
+                l += ColorByCategory.mlat.l;
         }
 
-        if (h < 0) {
-                h = (h % 360) + 360;
-        } else if (h >= 360) {
-                h = h % 360;
-        }
-
-        if (s < 5) s = 5;
+        if (h < 0) h = (h % 360) + 360;
+        else if (h >= 360) h = h % 360;
+        if (s < 0) s = 0;
         else if (s > 95) s = 95;
-
         if (l < 5) l = 5;
-        else if (l > 95) l = 95;
+        else if (l > 92) l = 92;
 
-        return 'hsl(' + (h/5).toFixed(0)*5 + ',' + (s/5).toFixed(0)*5 + '%,' + (l/5).toFixed(0)*5 + '%)'
-}
+        return 'hsl(' + h + ',' + s + '%,' + l + '%)';
+};
 
 PlaneObject.prototype.updateIcon = function() {
         var col = this.getMarkerColor();

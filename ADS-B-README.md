@@ -165,3 +165,12 @@ position, with the off-route distance. script.js cache-bust
   endpoints exact) so 20 s sampling no longer draws unnatural corners.
   Estimated (dashed) segments stay unsmoothed. Trails break instead of
   connecting across gaps >180 s or implausible jumps (>1000 kt).
+
+## Aircraft colors by category (Dec 19, 2026)
+Markers are colored by aircraft category instead of altitude (Stan's
+choice): steel blue = airliner/large jet, purple = bizjet/turboprop,
+amber = light GA, teal = helicopter, olive = military, gray = ground
+or unknown, red = emergency squawk (7500/7600/7700). Legend is at the
+bottom of the sidebar. Selected aircraft brightens; stale positions
+pale. Altitude remains in the table and selected box. Trails keep
+their existing colors (black air / green ground / dashed estimated).

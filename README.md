@@ -27,3 +27,11 @@ History before 2026-12-18 20:50 was reconstructed from timestamped
   load so trails survive refresh. Trail rendering is Chaikin-smoothed
   (endpoints exact; estimated segments unsmoothed; breaks on >180 s
   gaps / >1000 kt jumps).
+- Aircraft colors (Dec 19, 2026): markers colored by category, not
+  altitude — steel blue airliner, purple bizjet/turboprop, amber light
+  GA, teal helicopter, olive military, gray ground/unknown, red
+  emergency squawk; legend in sidebar. Classification is the pure
+  classifyAircraft() in html/planeObject.js (emergency > ground >
+  military > heli > airliner > bizjet/turboprop > GA > unknown;
+  military conservative). Trails unchanged (black air / green ground /
+  dashed estimated).
