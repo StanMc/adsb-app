@@ -138,3 +138,18 @@ why, then ./deploy.sh [--restart] to copy to live locations.
 History before Dec 18 20:50 reconstructed from .bak files.
 
 - Feed sources (Dec 18, 2026): adsb.lol primary, adsb.fi fallback; per-source persisted 429 cooldowns, immediate failover, primary retried after cooldown; receiver.json names active source. airplanes.live requires an API key (403), not used.
+
+Update Dec 19, 2026 (route source + plausibility): route lookup now
+uses VRS standing data via adsb.lol first
+(https://vrs-standing-data.adsb.lol/routes/<XX>/<CALLSIGN>.json,
+CORS *, multi-leg routes supported) with adsbdb as fallback only.
+Reason: adsbdb had a stale KGSP-KBWI for SWA4772 while the aircraft
+was landing at KSAN from KBNA; standing data had KBNA-KSAN correct,
+and also beat adsbdb on ASA2625/SWA4991/UAL729 spot checks that
+night. A plausibility check now measures the selected aircraft's
+distance to the nearest leg of the claimed route (great-circle
+segment distance, re-evaluated on every refresh as it moves): within
+200 nm the blue line draws for that leg; farther away the line is
+suppressed and the route text says it doesn't match the aircraft
+position, with the off-route distance. script.js cache-bust
+20261219-0145.
