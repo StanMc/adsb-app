@@ -34,6 +34,170 @@ OUT_DIR = os.environ.get("ADSB_BRIDGE_OUT", "/run/dump1090-mutability")
 USER_AGENT = "stan-adsb-web-bridge/1.0 (personal map)"
 
 
+# ICAO type designator -> make/model. adsb.lol does not send a "desc"
+# field (verified Dec 18, 2026), so the bridge derives it from "t".
+# Covers the types actually seen within 500 nm of San Diego plus common
+# US traffic; unknown codes simply get no desc.
+TYPE_DESC = {
+    # Airbus / Boeing airliners
+    "A19N": "Airbus A319neo", "A20N": "Airbus A320neo", "A21N": "Airbus A321neo",
+    "A318": "Airbus A318", "A319": "Airbus A319", "A320": "Airbus A320",
+    "A321": "Airbus A321", "A332": "Airbus A330-200", "A333": "Airbus A330-300",
+    "A339": "Airbus A330-900neo", "A343": "Airbus A340-300", "A346": "Airbus A340-600",
+    "A359": "Airbus A350-900", "A35K": "Airbus A350-1000", "A388": "Airbus A380-800",
+    "BCS1": "Airbus A220-100", "BCS3": "Airbus A220-300",
+    "B712": "Boeing 717-200", "B721": "Boeing 727-100", "B722": "Boeing 727-200",
+    "B732": "Boeing 737-200", "B733": "Boeing 737-300", "B734": "Boeing 737-400",
+    "B735": "Boeing 737-500", "B736": "Boeing 737-600", "B737": "Boeing 737-700",
+    "B738": "Boeing 737-800", "B739": "Boeing 737-900",
+    "B37M": "Boeing 737 MAX 7", "B38M": "Boeing 737 MAX 8",
+    "B39M": "Boeing 737 MAX 9", "B3XM": "Boeing 737 MAX 10",
+    "B741": "Boeing 747-100", "B742": "Boeing 747-200", "B743": "Boeing 747-300",
+    "B744": "Boeing 747-400", "B748": "Boeing 747-8", "BLCF": "Boeing 747 Dreamlifter",
+    "B752": "Boeing 757-200", "B753": "Boeing 757-300",
+    "B762": "Boeing 767-200", "B763": "Boeing 767-300", "B764": "Boeing 767-400",
+    "B772": "Boeing 777-200", "B773": "Boeing 777-300", "B77L": "Boeing 777-200LR",
+    "B77W": "Boeing 777-300ER", "B778": "Boeing 777-8", "B779": "Boeing 777-9",
+    "B788": "Boeing 787-8", "B789": "Boeing 787-9", "B78X": "Boeing 787-10",
+    # Regional / other airliners
+    "CRJ1": "Bombardier CRJ100", "CRJ2": "Bombardier CRJ200",
+    "CRJ7": "Bombardier CRJ700", "CRJ9": "Bombardier CRJ900", "CRJX": "Bombardier CRJ1000",
+    "E135": "Embraer ERJ-135", "E145": "Embraer ERJ-145",
+    "E170": "Embraer E170", "E75S": "Embraer E175 (short wing)",
+    "E75L": "Embraer E175", "E190": "Embraer E190", "E195": "Embraer E195",
+    "E290": "Embraer E190-E2", "E295": "Embraer E195-E2",
+    "DH8A": "De Havilland Dash 8-100", "DH8B": "De Havilland Dash 8-200",
+    "DH8C": "De Havilland Dash 8-300", "DH8D": "De Havilland Dash 8-400",
+    "AT43": "ATR 42-300", "AT45": "ATR 42-500", "AT72": "ATR 72",
+    "AT75": "ATR 72-500", "AT76": "ATR 72-600", "SF34": "Saab 340",
+    "SW4": "Fairchild Swearingen Metroliner", "J328": "Dornier 328JET",
+    "MD11": "McDonnell Douglas MD-11", "MD82": "McDonnell Douglas MD-82",
+    "MD83": "McDonnell Douglas MD-83", "MD88": "McDonnell Douglas MD-88",
+    "MD90": "McDonnell Douglas MD-90", "DC10": "McDonnell Douglas DC-10",
+    # Business jets
+    "CL30": "Bombardier Challenger 300", "CL35": "Bombardier Challenger 350",
+    "CL60": "Bombardier Challenger 600/604/605", "CL65": "Bombardier Challenger 650",
+    "GL5T": "Bombardier Global 5000", "GLEX": "Bombardier Global Express",
+    "GL7T": "Bombardier Global 7500",
+    "GLF4": "Gulfstream IV", "GLF5": "Gulfstream V", "GLF6": "Gulfstream G650",
+    "GA5C": "Gulfstream G500", "GA6C": "Gulfstream G600", "GA7C": "Gulfstream G700",
+    "G150": "Gulfstream G150", "G280": "Gulfstream G280",
+    "C25A": "Cessna Citation CJ2", "C25B": "Cessna Citation CJ3",
+    "C25C": "Cessna Citation CJ4", "C500": "Cessna Citation I",
+    "C501": "Cessna Citation I/SP", "C510": "Cessna Citation Mustang",
+    "C525": "Cessna CitationJet", "C526": "Cessna CitationJet (525A)",
+    "C550": "Cessna Citation II", "C551": "Cessna Citation II/SP",
+    "C560": "Cessna Citation V", "C56X": "Cessna Citation Excel/XLS",
+    "C650": "Cessna Citation III/VI/VII", "C680": "Cessna Citation Sovereign",
+    "C68A": "Cessna Citation Latitude", "C700": "Cessna Citation Longitude",
+    "C750": "Cessna Citation X",
+    "E50P": "Embraer Phenom 100", "E55P": "Embraer Phenom 300",
+    "E545": "Embraer Legacy 450", "E550": "Embraer Legacy 500",
+    "E35L": "Embraer Legacy 600/650",
+    "F2TH": "Dassault Falcon 2000", "F900": "Dassault Falcon 900",
+    "FA50": "Dassault Falcon 50", "FA7X": "Dassault Falcon 7X",
+    "FA8X": "Dassault Falcon 8X", "F2EX": "Dassault Falcon 2000EX",
+    "H25B": "Hawker 800", "H25C": "Hawker 1000", "HA4T": "Hawker 4000",
+    "LJ35": "Learjet 35", "LJ40": "Learjet 40", "LJ45": "Learjet 45",
+    "LJ60": "Learjet 60", "LJ70": "Learjet 70", "LJ75": "Learjet 75",
+    "GALX": "IAI Galaxy / Gulfstream G200", "ASTR": "IAI Astra",
+    "HDJT": "HondaJet", "SF50": "Cirrus Vision Jet",
+    "EA50": "Eclipse 500", "PRM1": "Raytheon Premier I",
+    "BE40": "Beechjet 400", "MU30": "Mitsubishi MU-300 Diamond",
+    # Turboprops / utility
+    "PC12": "Pilatus PC-12", "PC24": "Pilatus PC-24",
+    "TBM7": "Daher TBM 700/850", "TBM8": "Daher TBM 850",
+    "TBM9": "Daher TBM 900/910/930", "TBM10": "Daher TBM 960",
+    "BE20": "Beechcraft King Air 200", "B200": "Beechcraft King Air 200",
+    "BE30": "Beechcraft King Air 300", "B350": "Beechcraft King Air 350",
+    "BE9L": "Beechcraft King Air 90", "BE10": "Beechcraft King Air 100",
+    "C208": "Cessna 208 Caravan", "C20B": "Cessna 208B Grand Caravan",
+    "C425": "Cessna 425 Conquest I", "C441": "Cessna 441 Conquest II",
+    "P06T": "Tecnam P2006T", "P180": "Piaggio Avanti",
+    "DHC2": "De Havilland Beaver", "DHC3": "De Havilland Otter",
+    "DHC6": "De Havilland Twin Otter", "C212": "CASA C-212 Aviocar",
+    "AN12": "Antonov An-12", "AN124": "Antonov An-124", "IL76": "Ilyushin Il-76",
+    # GA piston
+    "C120": "Cessna 120", "C140": "Cessna 140", "C150": "Cessna 150",
+    "C152": "Cessna 152", "C170": "Cessna 170", "C172": "Cessna 172 Skyhawk",
+    "C175": "Cessna 175 Skylark", "C177": "Cessna 177 Cardinal",
+    "C180": "Cessna 180", "C182": "Cessna 182 Skylane",
+    "C185": "Cessna 185 Skywagon", "C188": "Cessna 188 AgWagon",
+    "C206": "Cessna 206 Stationair", "C207": "Cessna 207",
+    "C210": "Cessna 210 Centurion", "C303": "Cessna 303 Crusader",
+    "C310": "Cessna 310", "C335": "Cessna 335", "C336": "Cessna 336 Skymaster",
+    "C337": "Cessna 337 Skymaster", "C340": "Cessna 340",
+    "C401": "Cessna 401", "C402": "Cessna 402", "C404": "Cessna 404 Titan",
+    "C414": "Cessna 414 Chancellor", "C421": "Cessna 421 Golden Eagle",
+    "P28A": "Piper PA-28 Cherokee/Warrior/Archer", "P28B": "Piper PA-28 Dakota",
+    "P28R": "Piper PA-28R Arrow", "P28T": "Piper PA-28 Turbo Arrow",
+    "P32R": "Piper PA-32R Lance/Saratoga", "P32T": "Piper PA-32 Turbo Saratoga",
+    "PA18": "Piper PA-18 Super Cub", "PA20": "Piper PA-20 Pacer",
+    "PA22": "Piper PA-22 Tri-Pacer", "PA23": "Piper PA-23 Apache/Aztec",
+    "PA24": "Piper PA-24 Comanche", "PA30": "Piper PA-30 Twin Comanche",
+    "PA31": "Piper PA-31 Navajo", "PA34": "Piper PA-34 Seneca",
+    "PA38": "Piper PA-38 Tomahawk", "PA44": "Piper PA-44 Seminole",
+    "PA46": "Piper PA-46 Malibu/Meridian/M500", "PA60": "Piper PA-60 Aerostar",
+    "M20P": "Mooney M20", "M20T": "Mooney M20 Turbo",
+    "BE33": "Beechcraft Bonanza 33", "BE35": "Beechcraft Bonanza 35",
+    "BE36": "Beechcraft Bonanza 36", "BE55": "Beechcraft Baron 55",
+    "BE58": "Beechcraft Baron 58", "BE60": "Beechcraft Duke",
+    "BE76": "Beechcraft Duchess", "BE77": "Beechcraft Skipper",
+    "BE23": "Beechcraft Musketeer/Sundowner", "BE24": "Beechcraft Sierra",
+    "SR20": "Cirrus SR20", "SR22": "Cirrus SR22", "S22T": "Cirrus SR22T",
+    "DA20": "Diamond DA20 Katana", "DA40": "Diamond DA40",
+    "DA42": "Diamond DA42 Twin Star", "DA62": "Diamond DA62",
+    "DV20": "Diamond DV20", "PIAT": "Piper? (unknown code PIAT)",
+    "RV6": "Van's RV-6", "RV7": "Van's RV-7", "RV8": "Van's RV-8",
+    "RV9": "Van's RV-9", "RV10": "Van's RV-10", "RV12": "Van's RV-12",
+    "RV14": "Van's RV-14", "GLID": "Glider", "ULAC": "Ultralight",
+    "GYRO": "Gyrocopter", "BALL": "Balloon", "SHIP": "Airship",
+    "SLG2": "Sling 2", "ST75": "Boeing-Stearman Kaydet",
+    "T6": "North American T-6 Texan", "P51": "North American P-51 Mustang",
+    # Helicopters
+    "R22": "Robinson R22", "R44": "Robinson R44", "R66": "Robinson R66",
+    "AS50": "Airbus AS350 Ecureuil / H125", "AS55": "Airbus AS355 Ecureuil 2",
+    "AS65": "Airbus AS365 Dauphin", "EC20": "Airbus EC120 Colibri",
+    "EC30": "Airbus EC130", "EC35": "Airbus EC135 / H135",
+    "EC45": "Airbus EC145 / H145", "EC55": "Airbus EC155",
+    "EC75": "Airbus H175", "H500": "MD Helicopters MD 500",
+    "MD52": "MD Helicopters MD 520N", "MD60": "MD Helicopters MD 600N",
+    "EXPL": "MD Helicopters MD 900 Explorer",
+    "B06": "Bell 206 JetRanger", "B06T": "Bell 206 TwinRanger",
+    "B407": "Bell 407", "B412": "Bell 412", "B429": "Bell 429",
+    "B430": "Bell 430", "B505": "Bell 505", "UH1": "Bell UH-1 Iroquois",
+    "H47": "Boeing CH-47 Chinook", "H53": "Sikorsky CH-53",
+    "H60": "Sikorsky UH-60 Black Hawk", "S61": "Sikorsky S-61",
+    "S64": "Sikorsky S-64 Skycrane", "S76": "Sikorsky S-76",
+    "S92": "Sikorsky S-92", "AW13": "Leonardo AW139",
+    "AW16": "Leonardo AW169", "AW18": "Leonardo AW189",
+    "A109": "Leonardo A109", "A119": "Leonardo AW119 Koala",
+    "BK17": "MBB/Kawasaki BK 117", "EH10": "Leonardo AW101",
+    "V22": "Bell Boeing V-22 Osprey",
+    # Military / other common
+    "C130": "Lockheed C-130 Hercules", "C30J": "Lockheed C-130J Super Hercules",
+    "C17": "Boeing C-17 Globemaster III", "C5M": "Lockheed C-5M Super Galaxy",
+    "K35R": "Boeing KC-135 Stratotanker", "KC46": "Boeing KC-46 Pegasus",
+    "E3TF": "Boeing E-3 Sentry AWACS", "E6": "Boeing E-6 Mercury",
+    "P8": "Boeing P-8 Poseidon", "P3": "Lockheed P-3 Orion",
+    "F15": "McDonnell Douglas F-15 Eagle", "F16": "Lockheed Martin F-16 Fighting Falcon",
+    "F18": "McDonnell Douglas F/A-18 Hornet", "F18S": "Boeing F/A-18 Super Hornet",
+    "F35": "Lockheed Martin F-35 Lightning II", "F22": "Lockheed Martin F-22 Raptor",
+    "A10": "Fairchild Republic A-10 Thunderbolt II",
+    "B1": "Rockwell B-1 Lancer", "B52": "Boeing B-52 Stratofortress",
+    "U2": "Lockheed U-2", "T38": "Northrop T-38 Talon",
+    "T6": "North American T-6 Texan", "TEX2": "Beechcraft T-6 Texan II",
+    "E2": "Northrop Grumman E-2 Hawkeye", "C2": "Grumman C-2 Greyhound",
+    "Q4": "Northrop Grumman RQ-4 Global Hawk",
+    "C162": "Cessna 162 Skycatcher", "C82R": "Cessna 182RG Skylane RG",
+    "AA1": "Grumman AA-1 Yankee", "AA5": "Grumman AA-5 Tiger/Cheetah",
+    "AC50": "Aero Commander 500", "COZY": "Cozy homebuilt",
+    "A306": "Airbus A300-600", "E120": "Embraer EMB 120 Brasilia",
+    "LGND": "Lancair Legacy", "K100": "Daher Kodiak 100",
+    "TWEN": "Tecnam P2010", "AT3T": "Air Tractor AT-300/400",
+}
+
+
 def log(msg):
     print(msg, flush=True)
 
@@ -98,6 +262,15 @@ def convert(ac):
         out["messages"] = int(ac["messages"])
     if isinstance(ac.get("rssi"), (int, float)):
         out["rssi"] = ac["rssi"]
+    # Aircraft identity / make-model fields (Dec 18, 2026): t = ICAO type
+    # code (e.g. B738), r = registration, desc = make/model
+    # (e.g. "BOEING 737-800"). Passed through for the map table/infoblock.
+    for key in ("t", "r", "desc", "squawk", "category"):
+        val = ac.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()
+    if "desc" not in out and out.get("t") in TYPE_DESC:
+        out["desc"] = TYPE_DESC[out["t"]]
     return out
 
 

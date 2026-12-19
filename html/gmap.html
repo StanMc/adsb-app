@@ -144,6 +144,14 @@
 							</td>
 						</tr>
 
+						<tr id="infoblock_desc" class="infoblock_body">
+							<td colspan="2"><b><span id="selected_desc"></span></b></td>
+						</tr>
+
+						<tr id="infoblock_route" class="infoblock_body">
+							<td colspan="2">Route (scheduled, by callsign): <span id="selected_route"></span></td>
+						</tr>
+
 						<tr id="infoblock_country" class="infoblock_body">
 							<td colspan="2">Country of registration: <span id="selected_country">n/a</span></td>
 						</tr>
@@ -180,6 +188,7 @@
 								<td id="icao" onclick="sortByICAO();">ICAO</td>
 								<td id="flag" onclick="sortByCountry()"><!-- column for flag image --></td>
 								<td id="flight" onclick="sortByFlight();">Flight</td>
+								<td id="type" onclick="sortByType();">Type</td>
 								<td id="squawk" onclick="sortBySquawk();" style="text-align: right">Squawk</td>
 								<td id="altitude" onclick="sortByAltitude();" style="text-align: right">Altitude</td>
 								<td id="speed" onclick="sortBySpeed();" style="text-align: right">Speed</td>
@@ -194,6 +203,7 @@
 								<td>ICAO</td>
 								<td><img style="width: 20px; height=12px" src="about:blank" alt="Flag"></td>
 								<td>FLIGHT</td>
+								<td>TYPE</td>
 								<td style="text-align: right">SQUAWK</td>
 								<td style="text-align: right">ALTITUDE</td>
 								<td style="text-align: right">SPEED</td>

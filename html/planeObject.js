@@ -48,14 +48,17 @@ function PlaneObject(icao) {
         // if it has something else.
         this.registration = registration_from_hexid(this.icao);
         this.icaotype = null;
+        this.desc = null;       // make/model, e.g. "BOEING 737-800" (from feed)
 
         // request metadata
         getAircraftData(this.icao).done(function(data) {
-                if ("r" in data) {
+                // Local DB is a fallback only; feed-provided t/r/desc
+                // (set in updateData) take precedence.
+                if ("r" in data && !this.feed_registration) {
                         this.registration = data.r;
                 }
 
-                if ("t" in data) {
+                if ("t" in data && this.icaotype === null) {
                         this.icaotype = data.t;
                 }
 
@@ -379,6 +382,14 @@ PlaneObject.prototype.updateData = function(receiver_timestamp, data) {
 		this.squawk	= data.squawk;
         if (typeof data.category !== "undefined")
                 this.category	= data.category;
+        if (typeof data.t !== "undefined" && data.t)
+                this.icaotype	= data.t;
+        if (typeof data.r !== "undefined" && data.r) {
+                this.registration = data.r;
+                this.feed_registration = true;
+        }
+        if (typeof data.desc !== "undefined" && data.desc)
+                this.desc	= data.desc;
 };
 
 PlaneObject.prototype.updateTick = function(receiver_timestamp, last_timestamp) {

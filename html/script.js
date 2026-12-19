@@ -354,7 +354,7 @@ function initialize_map() {
                 sortByDistance();
         } else {
 	        SitePosition = null;
-                PlaneRowTemplate.cells[6].style.display = 'none'; // hide distance column
+                PlaneRowTemplate.cells[7].style.display = 'none'; // hide distance column
                 document.getElementById("distance").style.display = 'none'; // hide distance header
                 sortByAltitude();
         }
@@ -640,6 +640,50 @@ function refreshPageTitle() {
 }
 
 // Refresh the detail window about the plane
+// ---- route lookup (adsbdb.com, selected plane only, Dec 18 2026) ----
+// Callsign-based scheduled route; can occasionally be wrong for
+// charters/reused flight numbers. Cached per callsign for the session,
+// including misses. Only airline-style callsigns are looked up.
+var RouteCache = {};       // callsign -> string ("" = unknown)
+var RoutePending = {};     // callsign -> true while fetching
+
+function routeForCallsign(callsign) {
+        if (!callsign || !/^[A-Z]{3}[0-9]{1,4}[A-Z]?$/.test(callsign))
+                return null;    // GA / N-number / no callsign: hide the line
+        if (callsign in RouteCache)
+                return RouteCache[callsign];
+        if (!RoutePending[callsign]) {
+                RoutePending[callsign] = true;
+                fetch('https://api.adsbdb.com/v0/callsign/' + encodeURIComponent(callsign))
+                .then(function(resp) {
+                        if (!resp.ok) throw new Error(resp.status);
+                        return resp.json();
+                })
+                .then(function(data) {
+                        var fr = data && data.response && data.response.flightroute;
+                        if (fr && fr.origin && fr.destination) {
+                                var txt = fr.origin.icao_code + ' ' + fr.origin.municipality +
+                                          ' \u2192 ' + fr.destination.icao_code + ' ' + fr.destination.municipality;
+                                if (fr.airline && fr.airline.name)
+                                        txt += ' (' + fr.airline.name + ')';
+                                RouteCache[callsign] = txt;
+                        } else {
+                                RouteCache[callsign] = "";
+                        }
+                })
+                .catch(function() { RouteCache[callsign] = ""; })
+                .then(function() {
+                        delete RoutePending[callsign];
+                        // Only repaint if the same callsign is still selected;
+                        // a stale response must not overwrite a newer selection.
+                        var sel = (typeof SelectedPlane !== 'undefined') ? Planes[SelectedPlane] : null;
+                        if (sel && sel.flight === callsign)
+                                refreshSelected();
+                });
+        }
+        return undefined;       // lookup in flight
+}
+
 function refreshSelected() {
         if (MessageCountHistory.length > 1) {
                 var message_time_delta = MessageCountHistory[MessageCountHistory.length-1].time - MessageCountHistory[0].time;
@@ -700,6 +744,28 @@ function refreshSelected() {
                 $('#selected_icaotype').text(selected.icaotype);
         } else {
                 $('#selected_icaotype').text("");
+        }
+
+        if (selected.desc) {
+                $('#selected_desc').text(selected.desc);
+                $('#infoblock_desc').css('display','');
+        } else {
+                $('#selected_desc').text("");
+                $('#infoblock_desc').css('display','none');
+        }
+
+        var route = routeForCallsign(selected.flight);
+        if (route === null) {
+                $('#infoblock_route').css('display','none');
+        } else if (route === undefined) {
+                $('#selected_route').text('looking up\u2026');
+                $('#infoblock_route').css('display','');
+        } else if (route === "") {
+                $('#selected_route').text('unknown');
+                $('#infoblock_route').css('display','');
+        } else {
+                $('#selected_route').text(route);
+                $('#infoblock_route').css('display','');
         }
 
         var emerg = document.getElementById('selected_emergency');
@@ -795,13 +861,15 @@ function refreshTableInfo() {
 
                         // ICAO doesn't change
                         tableplane.tr.cells[2].textContent = (tableplane.flight !== null ? tableplane.flight : "");
-                        tableplane.tr.cells[3].textContent = (tableplane.squawk !== null ? tableplane.squawk : "");
-                        tableplane.tr.cells[4].textContent = format_altitude_brief(tableplane.altitude, tableplane.vert_rate);
-                        tableplane.tr.cells[5].textContent = format_speed_brief(tableplane.speed);
-                        tableplane.tr.cells[6].textContent = format_distance_brief(tableplane.sitedist);
-                        tableplane.tr.cells[7].textContent = format_track_brief(tableplane.track);
-                        tableplane.tr.cells[8].textContent = tableplane.messages;
-                        tableplane.tr.cells[9].textContent = tableplane.seen.toFixed(0);
+                        tableplane.tr.cells[3].textContent = (tableplane.icaotype !== null ? tableplane.icaotype : "");
+                        tableplane.tr.cells[3].title = (tableplane.desc ? tableplane.desc : "");
+                        tableplane.tr.cells[4].textContent = (tableplane.squawk !== null ? tableplane.squawk : "");
+                        tableplane.tr.cells[5].textContent = format_altitude_brief(tableplane.altitude, tableplane.vert_rate);
+                        tableplane.tr.cells[6].textContent = format_speed_brief(tableplane.speed);
+                        tableplane.tr.cells[7].textContent = format_distance_brief(tableplane.sitedist);
+                        tableplane.tr.cells[8].textContent = format_track_brief(tableplane.track);
+                        tableplane.tr.cells[9].textContent = tableplane.messages;
+                        tableplane.tr.cells[10].textContent = tableplane.seen.toFixed(0);
                         tableplane.tr.className = classes;
 		}
 	}
@@ -836,6 +904,7 @@ function compareNumeric(xf,yf) {
 
 function sortByICAO()     { sortBy('icao',    compareAlpha,   function(x) { return x.icao; }); }
 function sortByFlight()   { sortBy('flight',  compareAlpha,   function(x) { return x.flight; }); }
+function sortByType()     { sortBy('type',    compareAlpha,   function(x) { return x.icaotype || ''; }); }
 function sortBySquawk()   { sortBy('squawk',  compareAlpha,   function(x) { return x.squawk; }); }
 function sortByAltitude() { sortBy('altitude',compareNumeric, function(x) { return (x.altitude == "ground" ? -1e9 : x.altitude); }); }
 function sortBySpeed()    { sortBy('speed',   compareNumeric, function(x) { return x.speed; }); }
