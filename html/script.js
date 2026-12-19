@@ -6,6 +6,7 @@ var OLMap         = null;
 var StaticFeatures = new ol.Collection();
 var PlaneIconFeatures = new ol.Collection();
 var PlaneTrailFeatures = new ol.Collection();
+var RouteFeatures = new ol.Collection();
 var Planes        = {};
 var PlanesOrdered = [];
 var SelectedPlane = null;
@@ -400,6 +401,15 @@ function initialize_map() {
                                 })
                         }),
 
+                        new ol.layer.Vector({
+                                name: 'selected_route',
+                                type: 'overlay',
+                                title: 'Selected aircraft route',
+                                source: new ol.source.Vector({
+                                        features: RouteFeatures,
+                                })
+                        }),
+
                         iconsLayer
                 ]
         }));
@@ -644,8 +654,9 @@ function refreshPageTitle() {
 // Callsign-based scheduled route; can occasionally be wrong for
 // charters/reused flight numbers. Cached per callsign for the session,
 // including misses. Only airline-style callsigns are looked up.
-var RouteCache = {};       // callsign -> string ("" = unknown)
+var RouteCache = {};       // callsign -> route object, or false = unknown
 var RoutePending = {};     // callsign -> true while fetching
+var RouteDrawnKey = null;  // callsign+endpoints currently drawn, if any
 
 function routeForCallsign(callsign) {
         if (!callsign || !/^[A-Z]{3}[0-9]{1,4}[A-Z]?$/.test(callsign))
@@ -666,12 +677,16 @@ function routeForCallsign(callsign) {
                                           ' \u2192 ' + fr.destination.icao_code + ' ' + fr.destination.municipality;
                                 if (fr.airline && fr.airline.name)
                                         txt += ' (' + fr.airline.name + ')';
-                                RouteCache[callsign] = txt;
+                                RouteCache[callsign] = {
+                                        text: txt,
+                                        origin: fr.origin,
+                                        destination: fr.destination
+                                };
                         } else {
-                                RouteCache[callsign] = "";
+                                RouteCache[callsign] = false;
                         }
                 })
-                .catch(function() { RouteCache[callsign] = ""; })
+                .catch(function() { RouteCache[callsign] = false; })
                 .then(function() {
                         delete RoutePending[callsign];
                         // Only repaint if the same callsign is still selected;
@@ -682,6 +697,117 @@ function routeForCallsign(callsign) {
                 });
         }
         return undefined;       // lookup in flight
+}
+
+// Great-circle points between two lon/lat pairs, via slerp between
+// unit vectors, so long routes curve correctly on the Mercator map.
+function greatCirclePoints(a, b) {
+        function toVec(lonlat) {
+                var lon = lonlat[0] * Math.PI / 180.0;
+                var lat = lonlat[1] * Math.PI / 180.0;
+                return [Math.cos(lat) * Math.cos(lon),
+                        Math.cos(lat) * Math.sin(lon),
+                        Math.sin(lat)];
+        }
+        var va = toVec(a), vb = toVec(b);
+        var dot = Math.max(-1, Math.min(1,
+                va[0]*vb[0] + va[1]*vb[1] + va[2]*vb[2]));
+        var angle = Math.acos(dot);
+        if (angle < 1e-6)
+                return [a, b];
+        var segments = Math.max(16, Math.min(256,
+                Math.ceil(angle * 180.0 / Math.PI * 2)));
+        var sinAngle = Math.sin(angle);
+        var points = [];
+        for (var i = 0; i <= segments; ++i) {
+                var f = i / segments;
+                var ka = Math.sin((1 - f) * angle) / sinAngle;
+                var kb = Math.sin(f * angle) / sinAngle;
+                var x = ka*va[0] + kb*vb[0];
+                var y = ka*va[1] + kb*vb[1];
+                var z = ka*va[2] + kb*vb[2];
+                points.push([Math.atan2(y, x) * 180.0 / Math.PI,
+                             Math.atan2(z, Math.sqrt(x*x + y*y)) * 180.0 / Math.PI]);
+        }
+        return points;
+}
+
+function clearRouteLine() {
+        if (RouteDrawnKey !== null) {
+                RouteFeatures.clear();
+                RouteDrawnKey = null;
+        }
+}
+
+// Draw (or replace) the blue route line for the selected aircraft.
+// route is the cached route object, or null/false/undefined for none.
+function drawRouteLine(callsign, route) {
+        if (!route || !route.origin || !route.destination ||
+            typeof route.origin.longitude !== 'number' ||
+            typeof route.origin.latitude !== 'number' ||
+            typeof route.destination.longitude !== 'number' ||
+            typeof route.destination.latitude !== 'number') {
+                clearRouteLine();
+                return;
+        }
+        var key = callsign + '|' + route.origin.icao_code + '>' +
+                  route.destination.icao_code;
+        if (key === RouteDrawnKey)
+                return;         // already drawn; refreshSelected runs often
+        clearRouteLine();
+        RouteDrawnKey = key;
+
+        var points = greatCirclePoints(
+                [route.origin.longitude, route.origin.latitude],
+                [route.destination.longitude, route.destination.latitude]);
+
+        // Split at the antimeridian so the line doesn't streak across
+        // the whole map on trans-Pacific routes.
+        var lines = [], current = [points[0]];
+        for (var i = 1; i < points.length; ++i) {
+                if (Math.abs(points[i][0] - points[i-1][0]) > 180) {
+                        lines.push(current);
+                        current = [];
+                }
+                current.push(points[i]);
+        }
+        lines.push(current);
+
+        var geom = new ol.geom.MultiLineString(lines);
+        geom.transform('EPSG:4326', 'EPSG:3857');
+        var lineFeature = new ol.Feature(geom);
+        lineFeature.setStyle(new ol.style.Style({
+                stroke: new ol.style.Stroke({
+                        color: '#0066ff',
+                        width: 3
+                })
+        }));
+        RouteFeatures.push(lineFeature);
+
+        [route.origin, route.destination].forEach(function(apt) {
+                var marker = new ol.Feature(new ol.geom.Point(
+                        ol.proj.fromLonLat([apt.longitude, apt.latitude])));
+                marker.setStyle(new ol.style.Style({
+                        image: new ol.style.Circle({
+                                radius: 5,
+                                snapToPixel: false,
+                                fill: new ol.style.Fill({color: '#0066ff'}),
+                                stroke: new ol.style.Stroke({
+                                        color: 'white', width: 2
+                                })
+                        }),
+                        text: new ol.style.Text({
+                                text: apt.icao_code || apt.iata_code || '',
+                                font: 'bold 12px sans-serif',
+                                offsetY: -14,
+                                fill: new ol.style.Fill({color: '#0066ff'}),
+                                stroke: new ol.style.Stroke({
+                                        color: 'white', width: 3
+                                })
+                        })
+                }));
+                RouteFeatures.push(marker);
+        });
 }
 
 function refreshSelected() {
@@ -702,6 +828,7 @@ function refreshSelected() {
         }
         
         if (!selected) {
+                clearRouteLine();
                 $('#selected_infoblock').css('display','none');
                 $('#dump1090_infoblock').css('display','block');
                 $('#dump1090_version').text(Dump1090Version);
@@ -759,15 +886,19 @@ function refreshSelected() {
         var route = routeForCallsign(selected.flight);
         if (route === null) {
                 $('#infoblock_route').css('display','none');
+                clearRouteLine();
         } else if (route === undefined) {
                 $('#selected_route').text('looking up\u2026');
                 $('#infoblock_route').css('display','');
-        } else if (route === "") {
+                clearRouteLine();
+        } else if (route === false) {
                 $('#selected_route').text('unknown');
                 $('#infoblock_route').css('display','');
+                clearRouteLine();
         } else {
-                $('#selected_route').text(route);
+                $('#selected_route').text(route.text);
                 $('#infoblock_route').css('display','');
+                drawRouteLine(selected.flight, route);
         }
 
         var emerg = document.getElementById('selected_emergency');
