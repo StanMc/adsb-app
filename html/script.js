@@ -354,7 +354,7 @@ function initialize_map() {
                 sortByDistance();
         } else {
 	        SitePosition = null;
-                PlaneRowTemplate.cells[7].style.display = 'none'; // hide distance column
+                PlaneRowTemplate.cells[6].style.display = 'none'; // hide distance column
                 document.getElementById("distance").style.display = 'none'; // hide distance header
                 sortByAltitude();
         }
@@ -740,18 +740,20 @@ function refreshSelected() {
                 $('#selected_registration').text("");
         }
 
-        if (selected.icaotype !== null) {
-                $('#selected_icaotype').text(selected.icaotype);
-        } else {
-                $('#selected_icaotype').text("");
+        var typeText = "";
+        if (selected.icaotype && selected.desc) {
+                typeText = selected.icaotype + " \u2014 " + selected.desc;
+        } else if (selected.icaotype) {
+                typeText = selected.icaotype;
+        } else if (selected.desc) {
+                typeText = selected.desc;
         }
-
-        if (selected.desc) {
-                $('#selected_desc').text(selected.desc);
-                $('#infoblock_desc').css('display','');
+        if (typeText) {
+                $('#selected_type').text(typeText);
+                $('#infoblock_type').css('display','');
         } else {
-                $('#selected_desc').text("");
-                $('#infoblock_desc').css('display','none');
+                $('#selected_type').text("");
+                $('#infoblock_type').css('display','none');
         }
 
         var route = routeForCallsign(selected.flight);
@@ -861,15 +863,13 @@ function refreshTableInfo() {
 
                         // ICAO doesn't change
                         tableplane.tr.cells[2].textContent = (tableplane.flight !== null ? tableplane.flight : "");
-                        tableplane.tr.cells[3].textContent = (tableplane.icaotype !== null ? tableplane.icaotype : "");
-                        tableplane.tr.cells[3].title = (tableplane.desc ? tableplane.desc : "");
-                        tableplane.tr.cells[4].textContent = (tableplane.squawk !== null ? tableplane.squawk : "");
-                        tableplane.tr.cells[5].textContent = format_altitude_brief(tableplane.altitude, tableplane.vert_rate);
-                        tableplane.tr.cells[6].textContent = format_speed_brief(tableplane.speed);
-                        tableplane.tr.cells[7].textContent = format_distance_brief(tableplane.sitedist);
-                        tableplane.tr.cells[8].textContent = format_track_brief(tableplane.track);
-                        tableplane.tr.cells[9].textContent = tableplane.messages;
-                        tableplane.tr.cells[10].textContent = tableplane.seen.toFixed(0);
+                        tableplane.tr.cells[3].textContent = (tableplane.squawk !== null ? tableplane.squawk : "");
+                        tableplane.tr.cells[4].textContent = format_altitude_brief(tableplane.altitude, tableplane.vert_rate);
+                        tableplane.tr.cells[5].textContent = format_speed_brief(tableplane.speed);
+                        tableplane.tr.cells[6].textContent = format_distance_brief(tableplane.sitedist);
+                        tableplane.tr.cells[7].textContent = format_track_brief(tableplane.track);
+                        tableplane.tr.cells[8].textContent = tableplane.messages;
+                        tableplane.tr.cells[9].textContent = tableplane.seen.toFixed(0);
                         tableplane.tr.className = classes;
 		}
 	}
@@ -904,7 +904,6 @@ function compareNumeric(xf,yf) {
 
 function sortByICAO()     { sortBy('icao',    compareAlpha,   function(x) { return x.icao; }); }
 function sortByFlight()   { sortBy('flight',  compareAlpha,   function(x) { return x.flight; }); }
-function sortByType()     { sortBy('type',    compareAlpha,   function(x) { return x.icaotype || ''; }); }
 function sortBySquawk()   { sortBy('squawk',  compareAlpha,   function(x) { return x.squawk; }); }
 function sortByAltitude() { sortBy('altitude',compareNumeric, function(x) { return (x.altitude == "ground" ? -1e9 : x.altitude); }); }
 function sortBySpeed()    { sortBy('speed',   compareNumeric, function(x) { return x.speed; }); }
