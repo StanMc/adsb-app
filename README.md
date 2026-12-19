@@ -1,0 +1,22 @@
+# ADS-B app (MacBook Air)
+
+Local-only git repo for Stan's ADS-B map application. No remote.
+
+## Layout
+- `bridge/` — adsb.lol web-feed bridge (live: `~/adsb-web-bridge.py`)
+- `proxy/` — LiveATC proxy (live: `~/liveatc-proxy.py`)
+- `html/` — modified dump1090 map files (live: `/usr/share/dump1090-mutability/html/`, config.js in `/etc/dump1090-mutability/`)
+- `systemd/` — service units and drop-ins (live: `/etc/systemd/system/`)
+- `config/` — lighttpd, dump1090 defaults, udev rule, modprobe blacklist
+- `desktop/` — ADS-B Map desktop shortcut
+- `ADS-B-README.md` — operations notes (live copy at `~/ADS-B-README.md`)
+
+## Workflow for future changes
+1. Edit files in this repo.
+2. Commit with a message explaining why.
+3. Run `./deploy.sh` to copy to live locations; add `--restart`
+   to restart bridge/proxy/lighttpd and apply code changes.
+4. Verify services and map; amend or follow up if needed.
+
+History before 2026-12-18 20:50 was reconstructed from timestamped
+`.bak` files; commit dates reflect when each change originally landed.

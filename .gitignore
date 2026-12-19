@@ -1,0 +1,6 @@
+*.bak-*
+__pycache__/
+tile-cache.json
+cooldown.json
+aircraft.json
+receiver.json
