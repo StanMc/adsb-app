@@ -4,3 +4,11 @@ tile-cache.json
 cooldown.json
 aircraft.json
 receiver.json
+
+# Whisper model/binaries live in ~/.local/share/adsb-whisper, never in git
+*.bin
+ggml-*
+whisper-cli
+whisper-server
+libwhisper*
+libggml*

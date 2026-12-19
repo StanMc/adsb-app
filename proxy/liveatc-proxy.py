@@ -1,21 +1,30 @@
 #!/usr/bin/env python3
-"""LiveATC audio proxy for the dump1090 map (Phase 1, Dec 18 2026).
+"""LiveATC audio proxy for the dump1090 map.
 
-One upstream connection per feed, fanned out to browser listeners on
-localhost + Tailscale only. Personal listening only; no recording,
-no rebroadcasting beyond Stan's own devices.
+Phase 1 (Dec 18 2026): one upstream connection per feed, fanned out
+to browser listeners on localhost + Tailscale only. Personal
+listening only; no recording, no rebroadcasting beyond Stan's own
+devices.
 
-Phase 2 tap point: on_audio_chunk() below is called with every MP3
-chunk from the single upstream connection, in sync with what listeners
-hear. Transcription should hook in there (decode + segment + Whisper),
-not open a second upstream connection.
+Phase 2 (Dec 19 2026): optional transcription of the feed being
+listened to (sidebar toggle, default off). on_audio_chunk() taps the
+single upstream connection -- no second LiveATC connection -- and
+hands chunks to transcribe.TranscriptionManager. See transcribe.py
+for the pipeline and privacy properties (ephemeral audio, in-memory
+transcript, cleared on toggle off).
 """
 import json
+import os
 import queue
+import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from transcribe import TranscriptionManager  # noqa: E402
 
 PORT = 8081
 BINDS = ["127.0.0.1", "100.86.171.7"]  # localhost + Tailscale only
@@ -52,13 +61,13 @@ def log(msg):
     print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
 
 
-def on_audio_chunk(mount, chunk, ts):
-    """PHASE 2 TAP: every upstream MP3 chunk passes through here.
+TRANSCRIBER = TranscriptionManager({f[3]: f[1] for f in FEEDS})
 
-    Hook transcription in here so it stays in sync with playback.
-    Must not block: hand off to a queue/thread immediately.
-    """
-    pass
+
+def on_audio_chunk(mount, chunk, ts):
+    """PHASE 2 TAP: every upstream MP3 chunk passes through here, in
+    sync with what listeners hear. Non-blocking hand-off only."""
+    TRANSCRIBER.on_chunk(mount, chunk)
 
 
 class Hub:
@@ -148,12 +157,48 @@ class Handler(BaseHTTPRequestHandler):
         # Panel is served from :8080, proxy is :8081 -> cross-origin fetch.
         # Binds are localhost+Tailscale only, so * is safe here.
         self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
         self.wfile.write(data)
 
+    def do_OPTIONS(self):
+        self._send(204, b"")
+
+    def _read_json(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            return json.loads(raw or b"{}")
+        except Exception:
+            return {}
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        body = self._read_json()
+        if path == "/transcribe/start":
+            code, resp = TRANSCRIBER.start(body.get("mount"),
+                                           body.get("session"))
+            self._send(code, json.dumps(resp))
+        elif path == "/transcribe/stop":
+            code, resp = TRANSCRIBER.stop(body.get("session"))
+            self._send(code, json.dumps(resp))
+        else:
+            self._send(404, json.dumps({"error": "not found"}))
+
     def do_GET(self):
         path = self.path.split("?")[0]
-        if path == "/feeds.json":
+        if path == "/transcribe/status":
+            qs = urllib.parse.parse_qs(
+                urllib.parse.urlparse(self.path).query)
+            session = (qs.get("session") or [None])[0]
+            try:
+                since = int((qs.get("since") or ["0"])[0])
+            except ValueError:
+                since = 0
+            code, resp = TRANSCRIBER.get_status(session, since)
+            self._send(code, json.dumps(resp))
+        elif path == "/feeds.json":
             feeds = [{"group": g, "name": n, "freq": f, "mount": m}
                      for g, n, f, m in FEEDS]
             self._send(200, json.dumps({"feeds": feeds}))
@@ -162,7 +207,13 @@ class Handler(BaseHTTPRequestHandler):
                           "connected": h.connected,
                           "bytes": h.bytes_total}
                       for m, h in HUBS.items() if h.listener_count()}
-            self._send(200, json.dumps({"ok": True, "active": status}))
+            _, tr = TRANSCRIBER.get_status(None, 10 ** 9)
+            self._send(200, json.dumps(
+                {"ok": True, "active": status,
+                 "transcription": {k: tr[k] for k in
+                                   ("status", "mount", "facility",
+                                    "audio_age_s", "segments_done",
+                                    "dropped_segments")}}))
         elif path.startswith("/stream/"):
             mount = path[len("/stream/"):]
             if mount not in MOUNTS:
@@ -181,6 +232,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "audio/mpeg")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods",
+                             "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Connection", "close")
             self.end_headers()
             while True:
