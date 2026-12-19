@@ -1,0 +1,17 @@
+[Unit]
+Description=LiveATC audio proxy for dump1090 map (personal listening, localhost+Tailscale)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=stanley
+ExecStart=/usr/bin/python3 /home/stanley/liveatc-proxy.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target
