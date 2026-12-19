@@ -29,6 +29,7 @@ import email.utils
 import json
 import math
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -43,6 +44,15 @@ TILE_SPACING_SECONDS = 20  # poll interval for the single query
 COOLDOWN_BASE_SECONDS = 600     # first 429: pause all queries 10 min
 COOLDOWN_MAX_SECONDS = 1800     # repeated 429s double up to 30 min
 STALE_AFTER_SECONDS = 180       # mark receiver.json stale past this
+# Trail history (Dec 19, 2026, Stan's request): the map page already
+# knows how to replay dump1090-style history_N.json snapshots on load
+# (receiver.json "history" = snapshot count), but the bridge never
+# wrote any, so a page refresh lost every aircraft trail. Snapshot
+# slim position records every 30 s, keep 90 (45 minutes), ring-buffer
+# style in OUT_DIR so history survives bridge restarts too. Only
+# successful fetches are snapshotted -- never stale aged data.
+HISTORY_INTERVAL_SECONDS = 30
+HISTORY_MAX_SNAPSHOTS = 90      # 90 x 30 s = 45 minutes of trails
 OUT_DIR = os.environ.get("ADSB_BRIDGE_OUT", "/run/dump1090-mutability")
 USER_AGENT = "stan-adsb-web-bridge/1.0 (personal map)"
 # Ordered sources: primary first. Both are tar1090-style JSON; adsb.lol
@@ -322,13 +332,16 @@ def parse_retry_after(value):
         return None
 
 
-def write_receiver(stale, source_name="adsb.lol"):
+def write_receiver(stale, source_name="adsb.lol", history_count=0):
     version = f"web bridge ({source_name}, 250 nm)" + (" (stale)" if stale else "")
     atomic_write(os.path.join(OUT_DIR, "receiver.json"), {
         "lat": LAT,
         "lon": LON,
         "version": version,
         "refresh": 10000,
+        # Number of history_N.json trail snapshots the map should
+        # replay on load so trails survive a page refresh.
+        "history": history_count,
     })
 
 
@@ -358,6 +371,96 @@ def write_merged(tile_cache, messages_total):
         "aircraft": list(merged.values()),
     })
     return messages_total, len(merged)
+
+
+# ---- Trail history snapshots (history_N.json) ----
+# The map loads data/history_0.json .. history_{count-1}.json in
+# sequence and replays them through the same code path as live data,
+# rebuilding each aircraft's trail before live updates append to it.
+# Files form a ring: once full, each new snapshot overwrites the
+# oldest slot, so the set is always exactly 0..count-1 with no gaps
+# (the loader stops at the first missing file). The map sorts the
+# snapshots by their "now" timestamp, so slot order does not matter.
+
+def history_path(index):
+    return os.path.join(OUT_DIR, f"history_{index}.json")
+
+
+def load_history_state():
+    """Scan existing snapshots after a restart. Returns state dict
+    {count, next_index, last_snapshot}. A non-contiguous or entirely
+    stale set is discarded rather than replayed misleadingly."""
+    found = {}
+    try:
+        names = os.listdir(OUT_DIR)
+    except Exception:
+        names = []
+    for name in names:
+        m = re.fullmatch(r"history_(\d+)\.json", name)
+        if not m:
+            continue
+        index = int(m.group(1))
+        try:
+            with open(os.path.join(OUT_DIR, name)) as f:
+                found[index] = float(json.load(f)["now"])
+        except Exception:
+            pass
+    window = HISTORY_INTERVAL_SECONDS * HISTORY_MAX_SNAPSHOTS
+    if (not found or set(found) != set(range(len(found)))
+            or time.time() - max(found.values()) > window):
+        for index in found:
+            try:
+                os.remove(history_path(index))
+            except Exception:
+                pass
+        return {"count": 0, "next_index": 0, "last_snapshot": 0.0}
+    oldest = min(found, key=found.get)
+    state = {"count": len(found),
+             "next_index": oldest if len(found) >= HISTORY_MAX_SNAPSHOTS
+                           else len(found),
+             "last_snapshot": max(found.values())}
+    log(f"restored {state['count']} trail history snapshot(s), newest "
+        f"{int(time.time() - state['last_snapshot'])}s old")
+    return state
+
+
+def maybe_snapshot_history(state, records, messages_total):
+    """Write one slim snapshot if the interval has elapsed. Returns
+    True if the snapshot count changed (receiver.json needs update).
+    Records without a position cannot contribute to a trail and are
+    skipped; identity fields are omitted because the live fetch that
+    follows history replay fills them in."""
+    now = time.time()
+    if now - state["last_snapshot"] < HISTORY_INTERVAL_SECONDS:
+        return False
+    slim = []
+    for rec in records.values():
+        if "lat" not in rec or "lon" not in rec:
+            continue
+        entry = {"hex": rec["hex"],
+                 "lat": round(rec["lat"], 5),
+                 "lon": round(rec["lon"], 5),
+                 "seen": round(rec.get("seen", 0), 1),
+                 "seen_pos": round(rec.get("seen_pos", 0), 1)}
+        for key in ("flight", "altitude", "track", "speed"):
+            if key in rec:
+                entry[key] = rec[key]
+        slim.append(entry)
+    try:
+        atomic_write(history_path(state["next_index"]), {
+            "now": now,
+            "messages": messages_total,
+            "aircraft": slim,
+        })
+    except Exception as e:
+        log(f"could not write trail history snapshot: {e}")
+        return False
+    state["next_index"] = (state["next_index"] + 1) % HISTORY_MAX_SNAPSHOTS
+    state["last_snapshot"] = now
+    if state["count"] < HISTORY_MAX_SNAPSHOTS:
+        state["count"] += 1
+        return True
+    return False
 
 
 CACHE_FILE = os.path.join(OUT_DIR, "tile-cache.json")
@@ -418,6 +521,7 @@ def load_tile_cache():
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     tile_cache = load_tile_cache()  # 0 -> (fetched_at, {hex: record})
+    history_state = load_history_state()
     messages_total = 0
     started_at = time.time()
     last_success = None
@@ -434,7 +538,8 @@ def main():
         (s["name"] for s in SOURCES
          if cooldowns[s["name"]]["cooldown_until"] <= time.time()),
         SOURCES[0]["name"])
-    write_receiver(stale=False, source_name=active_source)
+    write_receiver(stale=False, source_name=active_source,
+                   history_count=history_state["count"])
     log(f"adsb web bridge: sources {[s['name'] for s in SOURCES]}, "
         f"{RADIUS_NM} nm around {LAT},{LON}, poll every "
         f"{TILE_SPACING_SECONDS}s -> {OUT_DIR}")
@@ -446,7 +551,8 @@ def main():
         now = time.time()
         stale = (now - (last_success or started_at)) > STALE_AFTER_SECONDS
         if stale != stale_shown:
-            write_receiver(stale=stale, source_name=active_source)
+            write_receiver(stale=stale, source_name=active_source,
+                           history_count=history_state["count"])
             stale_shown = stale
             log("data is stale; receiver.json marked (stale)" if stale
                 else "data fresh again; stale marker cleared")
@@ -511,7 +617,8 @@ def main():
             if name != active_source:
                 log(f"active source now {name} ({len(records)} aircraft)")
                 active_source = name
-                write_receiver(stale=False, source_name=active_source)
+                write_receiver(stale=False, source_name=active_source,
+                               history_count=history_state["count"])
                 stale_shown = False
             served = True
             break
@@ -520,6 +627,13 @@ def main():
             log(f"all sources unavailable; last-known aircraft: {count}")
         else:
             messages_total, _ = write_merged(tile_cache, messages_total)
+            # Snapshot trails from the fresh fetch only (tile 0 is the
+            # single 250 nm query). No extra upstream calls.
+            if maybe_snapshot_history(history_state,
+                                      tile_cache[0][1], messages_total):
+                write_receiver(stale=False,  # just served fresh data
+                               source_name=active_source,
+                               history_count=history_state["count"])
         elapsed = time.time() - started
         time.sleep(max(1.0, TILE_SPACING_SECONDS - elapsed))
 

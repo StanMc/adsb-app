@@ -68,6 +68,49 @@ function PlaneObject(icao) {
         }.bind(this));
 }
 
+
+// ---- Trail smoothing (Dec 19, 2026, Stan's request) ----
+// The feed samples every ~20 s, so raw trails are a chain of straight
+// chords with unnatural corners at every sample, plus position jitter.
+// Rendering-only Chaikin corner-cutting: each iteration replaces every
+// segment with points 1/4 and 3/4 along it, rounding corners while
+// keeping both endpoints exactly where they were (the current aircraft
+// position never moves). Two iterations. Real turns survive as turns
+// (a 90-degree corner becomes a rounded turn, not a straight line);
+// jitter on a straight course is roughly halved per iteration.
+// Estimated (dashed, gap-interpolated) segments are NOT smoothed, so
+// estimated track still reads as an estimate. Pure function of the
+// coordinate list so it can be unit-tested with node.
+// SMOOTH-BEGIN
+function smoothTrailCoords(coords, iterations) {
+        // Drop consecutive duplicates (the track builder appends some).
+        var pts = [];
+        for (var i = 0; i < coords.length; ++i) {
+                var c = coords[i];
+                if (pts.length === 0 ||
+                    c[0] !== pts[pts.length-1][0] ||
+                    c[1] !== pts[pts.length-1][1]) {
+                        pts.push([c[0], c[1]]);
+                }
+        }
+        if (pts.length < 3)
+                return pts;
+        for (var iter = 0; iter < iterations; ++iter) {
+                var out = [pts[0]];
+                for (var j = 0; j < pts.length - 1; ++j) {
+                        var a = pts[j], b = pts[j+1];
+                        out.push([a[0] + 0.25 * (b[0] - a[0]),
+                                  a[1] + 0.25 * (b[1] - a[1])]);
+                        out.push([a[0] + 0.75 * (b[0] - a[0]),
+                                  a[1] + 0.75 * (b[1] - a[1])]);
+                }
+                out.push(pts[pts.length-1]);
+                pts = out;
+        }
+        return pts;
+}
+// SMOOTH-END
+
 // Appends data to the running track so we can get a visual tail on the plane
 // Only useful for a long running browser session.
 PlaneObject.prototype.updateTrack = function(estimate_time) {
@@ -104,6 +147,25 @@ PlaneObject.prototype.updateTrack = function(estimate_time) {
         var lastseg = this.track_linesegs[this.track_linesegs.length - 1];
         var elapsed = (this.last_position_time - lastseg.head_update);
         
+        // Long gap or implausible jump (hex reuse, bad position spike,
+        // history replay across an outage): break the trail instead of
+        // drawing a straight line across it. Projected coords are
+        // metres; 1000 kt is faster than anything we track.
+        var jump_nm = Math.sqrt(Math.pow(projHere[0] - projPrev[0], 2) +
+                                Math.pow(projHere[1] - projPrev[1], 2)) / 1852;
+        if (elapsed > 180 ||
+            (elapsed > 0 && jump_nm / (elapsed / 3600) > 1000)) {
+                this.track_linesegs.push({
+                        fixed: new ol.geom.LineString([projHere]),
+                        feature: null,
+                        head_update: this.last_position_time,
+                        tail_update: this.last_position_time,
+                        estimated: false,
+                        ground: (this.altitude === "ground") });
+                this.history_size ++;
+                return true;
+        }
+
         var est_track = (elapsed > estimate_time);
         var ground_track = (this.altitude === "ground");
         
@@ -486,10 +548,15 @@ PlaneObject.prototype.updateLines = function() {
                 })
         });
 
-        // create the new latest-position line
+        // create the new latest-position line: smooth the last few
+        // fixed points into the current position so the head of the
+        // trail joins the smoothed body without a kink. The final
+        // point is the aircraft's actual position, unmoved.
         var lastseg = this.track_linesegs[this.track_linesegs.length - 1];
-        var lastfixed = lastseg.fixed.getCoordinateAt(1.0);
-        var geom = new ol.geom.LineString([lastfixed, ol.proj.fromLonLat(this.position)]);
+        var tail = lastseg.fixed.getCoordinates().slice(-4);
+        tail.push(ol.proj.fromLonLat(this.position));
+        var geom = new ol.geom.LineString(
+                lastseg.estimated ? tail : smoothTrailCoords(tail, 2));
         var feature = new ol.Feature(geom);
         feature.setStyle(this.altitude === 'ground' ? groundStyle : airStyle);
 
@@ -499,11 +566,24 @@ PlaneObject.prototype.updateLines = function() {
                 PlaneTrailFeatures.setAt(0, feature);
         }
 
-        // create any missing fixed line features
+        // create any missing fixed line features, and re-smooth any
+        // segment that has grown since it was last rendered
         for (var i = 0; i < this.track_linesegs.length; ++i) {
                 var seg = this.track_linesegs[i];
+                var npts = seg.fixed.getCoordinates().length;
+                if (seg.feature !== null && seg.rendered_points !== npts) {
+                        seg.feature.setGeometry(new ol.geom.LineString(
+                                seg.estimated ? seg.fixed.getCoordinates()
+                                              : smoothTrailCoords(
+                                                    seg.fixed.getCoordinates(), 2)));
+                        seg.rendered_points = npts;
+                }
                 if (seg.feature === null) {
-                        seg.feature = new ol.Feature(seg.fixed);
+                        seg.feature = new ol.Feature(new ol.geom.LineString(
+                                seg.estimated ? seg.fixed.getCoordinates()
+                                              : smoothTrailCoords(
+                                                    seg.fixed.getCoordinates(), 2)));
+                        seg.rendered_points = npts;
                         if (seg.estimated) {
                                 seg.feature.setStyle(estimateStyle);
                         } else if (seg.ground) {

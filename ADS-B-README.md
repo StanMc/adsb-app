@@ -153,3 +153,15 @@ segment distance, re-evaluated on every refresh as it moves): within
 suppressed and the route text says it doesn't match the aircraft
 position, with the off-route distance. script.js cache-bust
 20261219-0145.
+
+## Trail history + smoothing (Dec 19, 2026)
+- Bridge writes slim `history_N.json` snapshots (position-only records)
+  every 30 s into /run/dump1090-mutability/, ring of 90 = 45 minutes.
+  receiver.json carries `"history": <count>`; the map replays the
+  snapshots on load, so aircraft trails survive a page refresh (and
+  exist even if the page was closed). Only successful fetches are
+  snapshotted; a stale/non-contiguous set is discarded on startup.
+- Trails render smoothed (Chaikin corner-cutting, 2 iterations,
+  endpoints exact) so 20 s sampling no longer draws unnatural corners.
+  Estimated (dashed) segments stay unsmoothed. Trails break instead of
+  connecting across gaps >180 s or implausible jumps (>1000 kt).

@@ -22,3 +22,8 @@ History before 2026-12-18 20:50 was reconstructed from timestamped
 `.bak` files; commit dates reflect when each change originally landed.
 
 - Feed sources (Dec 18, 2026): adsb.lol primary, adsb.fi fallback; per-source persisted 429 cooldowns, immediate failover, primary retried after cooldown; receiver.json names active source. airplanes.live requires an API key (403), not used.
+- Trail history (Dec 19, 2026): bridge snapshots slim positions to
+  history_N.json every 30 s (ring of 90 = 45 min); map replays them on
+  load so trails survive refresh. Trail rendering is Chaikin-smoothed
+  (endpoints exact; estimated segments unsmoothed; breaks on >180 s
+  gaps / >1000 kt jumps).
