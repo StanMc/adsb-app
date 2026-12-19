@@ -131,3 +131,8 @@ break it; deployment preserved the cooldown running until 20:46 PT.
 
 ## LiveATC fix Dec 18 20:42 PT
 Feed selector was empty: proxy lacked CORS header, browser blocked feeds.json fetch (:8080 -> :8081 cross-origin), Play then requested empty mount. Fixed: Access-Control-Allow-Origin on all proxy responses, read1() prompt flushing, panel guards empty selection, cache-bust bumped.
+
+## Source control (Dec 18, 2026)
+Local git repo at ~/adsb-app (no remote). Edit there, commit with
+why, then ./deploy.sh [--restart] to copy to live locations.
+History before Dec 18 20:50 reconstructed from .bak files.
