@@ -96,3 +96,24 @@ To rebuild from scratch:
        build/bin/libwhisper.so* build/bin/libggml*.so* \
        ~/.local/share/adsb-whisper/bin/
     cp models/ggml-base.en.bin ~/.local/share/adsb-whisper/models/
+
+## FAA chart layers (Dec 19, 2026)
+
+Sidebar **Map** picker: Current map (streets, default) / FAA
+Sectional / FAA TAC. Choice persists in `localStorage['ChartLayer']`
+and is restored on refresh. Chart tiles come from FAA Aeronautical
+Information Services via ArcGIS (`VFR_Sectional` / `VFR_Terminal`
+MapServer tile services, updated 09-03-2026 per service metadata),
+loaded directly by the browser over HTTPS — never proxied through
+the Air. Attribution: "FAA Aeronautical Information Services".
+
+Chart tiles draw **over** the street base map, so areas without
+chart coverage (Mexico, ocean edges — sectional tiles there are
+transparent PNGs, TAC tiles 404 and render blank) show streets
+underneath. Tile requests are clamped to the published LOD ranges
+(sectional z8–12, TAC z10–12; ArcGIS 404s outside them), so
+OpenLayers up/downscales the nearest chart tiles: sectional is
+shown at map zoom 7–14, TAC at zoom 9–14 (try TAC at zoom 11 over
+San Diego); outside those zooms the street map shows and the picker
+hint says which way to zoom. Aircraft icons/trails/route/highlight
+draw above the chart. **Not for navigation.**

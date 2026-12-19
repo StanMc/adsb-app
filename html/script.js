@@ -371,6 +371,50 @@ function initialize_map() {
 
         var layers = createBaseLayers();
 
+        // FAA chart layers (Dec 19 2026, Stan's request): Sectional
+        // and TAC tiles from FAA Aeronautical Information Services
+        // via ArcGIS, drawn OVER the current base map so areas with
+        // no chart coverage (Mexico, ocean edges; sectional tiles
+        // there are transparent, TAC tiles 404) show streets
+        // underneath instead of a void. Tiles load directly from
+        // ArcGIS in the browser, never through the Air. Not for
+        // navigation.
+        // Source min/maxZoom clamp tile requests to the published
+        // LOD range (sectional 8-12, TAC 10-12; outside it ArcGIS
+        // returns 404), so OpenLayers up/downscales the nearest
+        // chart tiles instead of requesting broken ones. Layer
+        // resolution limits hide the chart when zoomed far outside
+        // its range, leaving the street map.
+        var faaAttribution = 'FAA Aeronautical Information Services';
+        var faaBase = 'https://tiles.arcgis.com/tiles/ssFJjBXIUyZDrSYZ/' +
+                      'arcgis/rest/services/';
+        function faaChartLayer(service, minZoom, maxZoom,
+                               visibleMinZoom, visibleMaxZoom) {
+                var res = function(z) {
+                        return 156543.03392804097 / Math.pow(2, z);
+                };
+                return new ol.layer.Tile({
+                        name: 'faa_' + service,
+                        visible: false,
+                        // Half-zoom margins so the boundary zooms count.
+                        maxResolution: res(visibleMinZoom - 0.5),
+                        minResolution: res(visibleMaxZoom + 0.5),
+                        source: new ol.source.XYZ({
+                                url: faaBase + service +
+                                     '/MapServer/tile/{z}/{y}/{x}',
+                                minZoom: minZoom,
+                                maxZoom: maxZoom,
+                                attributions: faaAttribution
+                        })
+                });
+        }
+        var chartLayers = {
+                sectional: faaChartLayer('VFR_Sectional', 8, 12, 7, 14),
+                tac: faaChartLayer('VFR_Terminal', 10, 12, 9, 14)
+        };
+        layers.push(chartLayers.sectional);
+        layers.push(chartLayers.tac);
+
         var iconsLayer = new ol.layer.Vector({
                 name: 'ac_positions',
                 type: 'overlay',
@@ -475,6 +519,66 @@ function initialize_map() {
         });
 
 	// Listeners for newly created Map
+        // Map picker: current street map / FAA Sectional / FAA TAC.
+        // Choice persists in localStorage like the other map prefs.
+        (function() {
+                var saved = localStorage['ChartLayer'];
+                if (saved !== 'sectional' && saved !== 'tac')
+                        saved = 'none';
+                var applyChart = function(choice) {
+                        chartLayers.sectional.setVisible(choice === 'sectional');
+                        chartLayers.tac.setVisible(choice === 'tac');
+                        localStorage['ChartLayer'] = choice;
+                };
+                applyChart(saved);
+
+                var box = document.createElement('div');
+                box.id = 'chart_picker';
+                box.style.cssText = 'background:#1a1a2e;color:#eee;' +
+                        'padding:8px;border-bottom:2px solid #444;' +
+                        'font-family:sans-serif;font-size:13px;';
+                box.innerHTML =
+                        '<div style="font-weight:bold;margin-bottom:6px;">' +
+                        '🗺 Map</div>' +
+                        '<select id="chart_layer" style="width:100%;">' +
+                        '<option value="none">Current map (streets)</option>' +
+                        '<option value="sectional">FAA Sectional</option>' +
+                        '<option value="tac">FAA TAC (terminal)</option>' +
+                        '</select>' +
+                        '<div id="chart_hint" style="color:#9cf;' +
+                        'font-size:11px;margin-top:4px;"></div>';
+                var sidebar = document.getElementById('sidebar_canvas');
+                if (sidebar)
+                        sidebar.insertBefore(box, sidebar.firstChild);
+                var sel = document.getElementById('chart_layer');
+                var hint = document.getElementById('chart_hint');
+                sel.value = saved;
+                var updateHint = function() {
+                        var zoom = OLMap.getView().getZoom();
+                        var ranges = { sectional: [7, 14], tac: [9, 14] };
+                        var range = ranges[sel.value];
+                        if (!range) {
+                                hint.textContent = '';
+                        } else if (zoom < range[0]) {
+                                hint.textContent = 'Zoom in to ' + range[0] +
+                                        '+ to see the chart (streets show ' +
+                                        'outside chart zoom/coverage).';
+                        } else if (zoom > range[1]) {
+                                hint.textContent = 'Zoom out to ' + range[1] +
+                                        ' or less to see the chart.';
+                        } else {
+                                hint.textContent = 'Chart over streets; ' +
+                                        'not for navigation.';
+                        }
+                };
+                sel.addEventListener('change', function() {
+                        applyChart(sel.value);
+                        updateHint();
+                });
+                OLMap.getView().on('change:resolution', updateHint);
+                updateHint();
+        })();
+
         OLMap.getView().on('change:center', function(event) {
                 var center = ol.proj.toLonLat(OLMap.getView().getCenter(), OLMap.getView().getProjection());
                 localStorage['CenterLon'] = center[0]
