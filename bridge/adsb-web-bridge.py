@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Web-feed bridge for the dump1090 map on Stan's MacBook Air.
 
-Polls the free adsb.lol API for aircraft near an approximate reference
+Polls free community ADS-B APIs (adsb.lol primary, adsb.fi fallback)
+for aircraft near an approximate reference
 point and writes them in the aircraft.json format that the
 dump1090-mutability map page reads. This is aggregated internet data,
 not local reception. Installed Dec 18, 2026 after Stan decided not to
@@ -12,12 +13,14 @@ Radius: Stan asked for 500 nm Dec 18, 2026, then reduced it to
 250 nm is a single API query (the API cap), polled every 20 s
 (3 calls/min) -- fewer calls than the tiling made, fresher data.
 
-Rate-limit behavior (fixed Dec 18, 2026 evening): on HTTP 429 the
-bridge pauses ALL queries for a long cooldown (10 min, doubling on
-repeated 429s up to 30 min, longer if Retry-After says so) instead of
-retrying every couple of minutes and extending the limit. While
-limited it keeps serving the last-known aircraft with honestly aging
-seen/seen_pos values, and receiver.json is marked "(stale)".
+Rate-limit behavior: cooldowns are PER SOURCE (persisted). On HTTP 429
+from one source (10 min, doubling to 30 min, longer if Retry-After
+says so) the bridge fails over to the next source immediately instead
+of going dark, and retries the primary once its cooldown expires.
+airplanes.live was tested Dec 18, 2026 and now requires an API key
+(HTTP 403), so it is not a source. While every source is limited it
+keeps serving last-known aircraft with honestly aging seen/seen_pos
+values, and receiver.json is marked "(stale)".
 
 Stop this service before starting the real dump1090 receiver service:
 both write /run/dump1090-mutability/aircraft.json.
@@ -42,6 +45,14 @@ COOLDOWN_MAX_SECONDS = 1800     # repeated 429s double up to 30 min
 STALE_AFTER_SECONDS = 180       # mark receiver.json stale past this
 OUT_DIR = os.environ.get("ADSB_BRIDGE_OUT", "/run/dump1090-mutability")
 USER_AGENT = "stan-adsb-web-bridge/1.0 (personal map)"
+# Ordered sources: primary first. Both are tar1090-style JSON; adsb.lol
+# uses top-level "ac", adsb.fi uses "aircraft" (and even sends desc).
+SOURCES = [
+    {"name": "adsb.lol",
+     "url": "https://api.adsb.lol/v2/lat/{lat}/lon/{lon}/dist/{dist}"},
+    {"name": "adsb.fi",
+     "url": "https://opendata.adsb.fi/api/v2/lat/{lat}/lon/{lon}/dist/{dist}"},
+]
 
 
 # ICAO type designator -> make/model. adsb.lol does not send a "desc"
@@ -279,17 +290,19 @@ def convert(ac):
         val = ac.get(key)
         if isinstance(val, str) and val.strip():
             out[key] = val.strip()
-    if "desc" not in out and out.get("t") in TYPE_DESC:
+    if out.get("t") in TYPE_DESC:
+        # Prefer our readable make/model over a source's shouty desc
+        # (adsb.fi sends e.g. "AIRBUS A-321neo").
         out["desc"] = TYPE_DESC[out["t"]]
     return out
 
 
-def fetch_tile(lat, lon):
-    url = f"https://api.adsb.lol/v2/lat/{lat}/lon/{lon}/dist/{TILE_RADIUS_NM}"
+def fetch_source(source):
+    url = source["url"].format(lat=LAT, lon=LON, dist=RADIUS_NM)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=10) as resp:
-        return json.load(resp)
-
+        data = json.load(resp)
+    return data.get("ac") or data.get("aircraft") or []
 
 
 def parse_retry_after(value):
@@ -309,8 +322,8 @@ def parse_retry_after(value):
         return None
 
 
-def write_receiver(stale):
-    version = "web bridge (adsb.lol, 250 nm)" + (" (stale)" if stale else "")
+def write_receiver(stale, source_name="adsb.lol"):
+    version = f"web bridge ({source_name}, 250 nm)" + (" (stale)" if stale else "")
     atomic_write(os.path.join(OUT_DIR, "receiver.json"), {
         "lat": LAT,
         "lon": LON,
@@ -351,23 +364,30 @@ CACHE_FILE = os.path.join(OUT_DIR, "tile-cache.json")
 COOLDOWN_FILE = os.path.join(OUT_DIR, "cooldown.json")
 
 
-def save_cooldown(cooldown_until, consecutive_429):
-    """Persist rate-limit cooldown so a service restart cannot break
-    it and poke the API early (which would extend the limit)."""
+def save_cooldowns(cooldowns):
+    """Persist per-source rate-limit cooldowns so a service restart
+    cannot break them and poke an API early (extending its limit)."""
     try:
-        atomic_write(COOLDOWN_FILE, {"cooldown_until": cooldown_until,
-                                     "consecutive_429": consecutive_429})
+        atomic_write(COOLDOWN_FILE, {"sources": cooldowns})
     except Exception as e:
         log(f"could not save cooldown state: {e}")
 
 
-def load_cooldown():
+def load_cooldowns():
+    """Returns {source_name: {cooldown_until, consecutive_429}}.
+    Migrates the pre-fallback single-source format to adsb.lol."""
     try:
         with open(COOLDOWN_FILE) as f:
             raw = json.load(f)
-        return float(raw.get("cooldown_until", 0)), int(raw.get("consecutive_429", 0))
+        if "sources" in raw:
+            return {k: {"cooldown_until": float(v.get("cooldown_until", 0)),
+                        "consecutive_429": int(v.get("consecutive_429", 0))}
+                    for k, v in raw["sources"].items()}
+        return {"adsb.lol": {
+            "cooldown_until": float(raw.get("cooldown_until", 0)),
+            "consecutive_429": int(raw.get("consecutive_429", 0))}}
     except Exception:
-        return 0.0, 0
+        return {}
 
 
 def save_tile_cache(tile_cache):
@@ -397,84 +417,109 @@ def load_tile_cache():
 
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
-    write_receiver(stale=False)
-    log(f"adsb web bridge: {len(TILES)} tiles x {TILE_RADIUS_NM} nm covering "
-        f"{RADIUS_NM} nm around {LAT},{LON}, {TILE_SPACING_SECONDS}s apart -> {OUT_DIR}")
-    tile_cache = load_tile_cache()  # tile index -> (fetched_at, {hex: record})
+    tile_cache = load_tile_cache()  # 0 -> (fetched_at, {hex: record})
     messages_total = 0
-    tile_idx = 0
     started_at = time.time()
     last_success = None
-    cooldown_until, consecutive_429 = load_cooldown()
-    if cooldown_until > time.time():
-        log(f"restored rate-limit cooldown: no queries for "
-            f"{int(cooldown_until - time.time())}s "
-            f"({consecutive_429} rate-limit(s) in a row)")
+    cooldowns = load_cooldowns()
+    for src in SOURCES:
+        cd = cooldowns.setdefault(src["name"],
+                                  {"cooldown_until": 0.0, "consecutive_429": 0})
+        if cd["cooldown_until"] > time.time():
+            log(f"restored {src['name']} rate-limit cooldown: no queries "
+                f"to it for {int(cd['cooldown_until'] - time.time())}s "
+                f"({cd['consecutive_429']} rate-limit(s) in a row)")
+    # Active source = first not cooling down; receiver.json names it.
+    active_source = next(
+        (s["name"] for s in SOURCES
+         if cooldowns[s["name"]]["cooldown_until"] <= time.time()),
+        SOURCES[0]["name"])
+    write_receiver(stale=False, source_name=active_source)
+    log(f"adsb web bridge: sources {[s['name'] for s in SOURCES]}, "
+        f"{RADIUS_NM} nm around {LAT},{LON}, poll every "
+        f"{TILE_SPACING_SECONDS}s -> {OUT_DIR}")
     stale_shown = False
     if not tile_cache:
-        # Nothing cached and nothing fetched yet: say so honestly.
         started_at -= STALE_AFTER_SECONDS + 1
     messages_total, _ = write_merged(tile_cache, messages_total)
     while True:
         now = time.time()
-        # Stale marker in receiver.json when data gets old.
         stale = (now - (last_success or started_at)) > STALE_AFTER_SECONDS
         if stale != stale_shown:
-            write_receiver(stale=stale)
+            write_receiver(stale=stale, source_name=active_source)
             stale_shown = stale
             log("data is stale; receiver.json marked (stale)" if stale
                 else "data fresh again; stale marker cleared")
-        # Rate-limit cooldown: no queries at all, just keep serving
-        # last-known aircraft until it expires.
-        if now < cooldown_until:
+        available = [s for s in SOURCES
+                     if cooldowns[s["name"]]["cooldown_until"] <= now]
+        if not available:
+            # Every source limited: serve last-known, wait for earliest.
             messages_total, _ = write_merged(tile_cache, messages_total)
-            time.sleep(min(10.0, cooldown_until - now))
+            wait = min(cooldowns[s["name"]]["cooldown_until"]
+                       for s in SOURCES) - now
+            time.sleep(max(1.0, min(10.0, wait)))
             continue
         started = time.time()
-        lat, lon = TILES[tile_idx]
-        try:
-            data = fetch_tile(lat, lon)
+        served = False
+        for src in available:
+            name = src["name"]
+            try:
+                aircraft = fetch_source(src)
+            except urllib.error.HTTPError as e:
+                if e.code == 429:
+                    cd = cooldowns[name]
+                    cd["consecutive_429"] += 1
+                    cooldown = min(
+                        COOLDOWN_BASE_SECONDS * (2 ** (cd["consecutive_429"] - 1)),
+                        COOLDOWN_MAX_SECONDS)
+                    retry_after = parse_retry_after(
+                        e.headers.get("Retry-After") if e.headers else None)
+                    if retry_after:
+                        cooldown = max(cooldown, min(retry_after, 3600))
+                    cd["cooldown_until"] = time.time() + cooldown
+                    save_cooldowns(cooldowns)
+                    log(f"{name} HTTP 429 (#{cd['consecutive_429']} in a "
+                        f"row); cooling it down {cooldown}s"
+                        + (f" (Retry-After: {retry_after}s)" if retry_after else "")
+                        + "; failing over" )
+                    continue
+                log(f"{name} HTTP {e.code}; trying next source")
+                cooldowns[name]["cooldown_until"] = time.time() + 60
+                save_cooldowns(cooldowns)
+                continue
+            except Exception as e:
+                log(f"{name} failed: {e}; trying next source")
+                cooldowns[name]["cooldown_until"] = time.time() + 60
+                save_cooldowns(cooldowns)
+                continue
             records = {}
-            for ac in data.get("ac") or []:
+            for ac in aircraft:
                 if not ac.get("hex"):
                     continue
                 if ac.get("lat") is not None and ac.get("lon") is not None:
                     if distance_nm(LAT, LON, ac["lat"], ac["lon"]) > RADIUS_NM:
                         continue
                 records[ac["hex"]] = convert(ac)
-            tile_cache[tile_idx] = (time.time(), records)
+            tile_cache[0] = (time.time(), records)
             save_tile_cache(tile_cache)
             last_success = time.time()
-            if consecutive_429:
-                log(f"tile {tile_idx} OK after {consecutive_429} rate-limit(s); "
-                    f"resuming normal {TILE_SPACING_SECONDS}s spacing")
-            if consecutive_429:
-                save_cooldown(0.0, 0)
-            consecutive_429 = 0
-        except urllib.error.HTTPError as e:
-            if e.code == 429:
-                consecutive_429 += 1
-                cooldown = min(COOLDOWN_BASE_SECONDS * (2 ** (consecutive_429 - 1)),
-                               COOLDOWN_MAX_SECONDS)
-                retry_after = parse_retry_after(
-                    e.headers.get("Retry-After") if e.headers else None)
-                if retry_after:
-                    cooldown = max(cooldown, min(retry_after, 3600))
-                cooldown_until = time.time() + cooldown
-                save_cooldown(cooldown_until, consecutive_429)
-                log(f"tile {tile_idx} ({lat},{lon}) HTTP 429 "
-                    f"(#{consecutive_429} in a row); pausing ALL queries "
-                    f"for {cooldown}s"
-                    + (f" (Retry-After: {retry_after}s)" if retry_after else "")
-                    + "; serving last-known aircraft meanwhile")
-                messages_total, count = write_merged(tile_cache, messages_total)
-                log(f"last-known aircraft being served: {count}")
-                continue  # retry this same tile after the cooldown
-            log(f"tile {tile_idx} ({lat},{lon}) HTTP {e.code}")
-        except Exception as e:
-            log(f"tile {tile_idx} ({lat},{lon}) failed: {e}")
-        messages_total, _ = write_merged(tile_cache, messages_total)
-        tile_idx = (tile_idx + 1) % len(TILES)
+            if cooldowns[name]["consecutive_429"]:
+                log(f"{name} OK after "
+                    f"{cooldowns[name]['consecutive_429']} rate-limit(s)")
+                cooldowns[name] = {"cooldown_until": 0.0, "consecutive_429": 0}
+                save_cooldowns(cooldowns)
+            if name != active_source:
+                log(f"active source now {name} ({len(records)} aircraft)")
+                active_source = name
+                write_receiver(stale=False, source_name=active_source)
+                stale_shown = False
+            served = True
+            break
+        if not served:
+            messages_total, count = write_merged(tile_cache, messages_total)
+            log(f"all sources unavailable; last-known aircraft: {count}")
+        else:
+            messages_total, _ = write_merged(tile_cache, messages_total)
         elapsed = time.time() - started
         time.sleep(max(1.0, TILE_SPACING_SECONDS - elapsed))
 

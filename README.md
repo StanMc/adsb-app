@@ -20,3 +20,5 @@ Local-only git repo for Stan's ADS-B map application. No remote.
 
 History before 2026-12-18 20:50 was reconstructed from timestamped
 `.bak` files; commit dates reflect when each change originally landed.
+
+- Feed sources (Dec 18, 2026): adsb.lol primary, adsb.fi fallback; per-source persisted 429 cooldowns, immediate failover, primary retried after cooldown; receiver.json names active source. airplanes.live requires an API key (403), not used.

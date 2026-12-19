@@ -136,3 +136,5 @@ Feed selector was empty: proxy lacked CORS header, browser blocked feeds.json fe
 Local git repo at ~/adsb-app (no remote). Edit there, commit with
 why, then ./deploy.sh [--restart] to copy to live locations.
 History before Dec 18 20:50 reconstructed from .bak files.
+
+- Feed sources (Dec 18, 2026): adsb.lol primary, adsb.fi fallback; per-source persisted 429 cooldowns, immediate failover, primary retried after cooldown; receiver.json names active source. airplanes.live requires an API key (403), not used.
