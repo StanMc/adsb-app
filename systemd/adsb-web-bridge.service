@@ -1,0 +1,20 @@
+[Unit]
+Description=ADS-B web-feed bridge for dump1090 map (adsb.lol)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=stanley
+ExecStart=/usr/bin/python3 /home/stanley/adsb-web-bridge.py
+Restart=always
+RestartSec=5
+RuntimeDirectory=dump1090-mutability
+RuntimeDirectoryMode=0755
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/dump1090-mutability
+
+[Install]
+WantedBy=multi-user.target
