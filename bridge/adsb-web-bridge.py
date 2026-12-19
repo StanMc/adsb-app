@@ -7,11 +7,10 @@ dump1090-mutability map page reads. This is aggregated internet data,
 not local reception. Installed Dec 18, 2026 after Stan decided not to
 buy RTL-SDR hardware.
 
-Radius: Stan asked for 500 nm. The API caps one query at 250 nm, so
-the disc is tiled with 7 queries (center + 6 ring centers 433 nm out,
-hexagonal tiling) spaced 15 s apart to stay under the API rate limit.
-Each tile refreshes about every 105 s; the merged map file is rewritten
-after each tile.
+Radius: Stan asked for 500 nm Dec 18, 2026, then reduced it to
+250 nm the same evening after adsb.lol rate-limited the 7-tile setup.
+250 nm is a single API query (the API cap), polled every 20 s
+(3 calls/min) -- fewer calls than the tiling made, fresher data.
 
 Rate-limit behavior (fixed Dec 18, 2026 evening): on HTTP 429 the
 bridge pauses ALL queries for a long cooldown (10 min, doubling on
@@ -35,9 +34,9 @@ from datetime import timezone
 
 LAT = 32.94          # approximate reference point (Rancho Penasquitos area)
 LON = -117.14
-RADIUS_NM = 500
+RADIUS_NM = 250
 TILE_RADIUS_NM = 250
-TILE_SPACING_SECONDS = 15
+TILE_SPACING_SECONDS = 20  # poll interval for the single query
 COOLDOWN_BASE_SECONDS = 600     # first 429: pause all queries 10 min
 COOLDOWN_MAX_SECONDS = 1800     # repeated 429s double up to 30 min
 STALE_AFTER_SECONDS = 180       # mark receiver.json stale past this
@@ -47,7 +46,7 @@ USER_AGENT = "stan-adsb-web-bridge/1.0 (personal map)"
 
 # ICAO type designator -> make/model. adsb.lol does not send a "desc"
 # field (verified Dec 18, 2026), so the bridge derives it from "t".
-# Covers the types actually seen within 500 nm of San Diego plus common
+# Covers the types actually seen near San Diego plus common
 # US traffic; unknown codes simply get no desc.
 TYPE_DESC = {
     # Airbus / Boeing airliners
@@ -241,7 +240,7 @@ def distance_nm(lat1, lon1, lat2, lon2):
     return 3440.065 * 2 * math.asin(math.sqrt(a))
 
 
-TILES = [(LAT, LON)] + [destination(LAT, LON, b, 433) for b in range(0, 360, 60)]
+TILES = [(LAT, LON)]  # single 250 nm query; no tiling
 
 
 def convert(ac):
@@ -311,7 +310,7 @@ def parse_retry_after(value):
 
 
 def write_receiver(stale):
-    version = "web bridge (adsb.lol, 500 nm)" + (" (stale)" if stale else "")
+    version = "web bridge (adsb.lol, 250 nm)" + (" (stale)" if stale else "")
     atomic_write(os.path.join(OUT_DIR, "receiver.json"), {
         "lat": LAT,
         "lon": LON,
@@ -349,6 +348,26 @@ def write_merged(tile_cache, messages_total):
 
 
 CACHE_FILE = os.path.join(OUT_DIR, "tile-cache.json")
+COOLDOWN_FILE = os.path.join(OUT_DIR, "cooldown.json")
+
+
+def save_cooldown(cooldown_until, consecutive_429):
+    """Persist rate-limit cooldown so a service restart cannot break
+    it and poke the API early (which would extend the limit)."""
+    try:
+        atomic_write(COOLDOWN_FILE, {"cooldown_until": cooldown_until,
+                                     "consecutive_429": consecutive_429})
+    except Exception as e:
+        log(f"could not save cooldown state: {e}")
+
+
+def load_cooldown():
+    try:
+        with open(COOLDOWN_FILE) as f:
+            raw = json.load(f)
+        return float(raw.get("cooldown_until", 0)), int(raw.get("consecutive_429", 0))
+    except Exception:
+        return 0.0, 0
 
 
 def save_tile_cache(tile_cache):
@@ -386,8 +405,11 @@ def main():
     tile_idx = 0
     started_at = time.time()
     last_success = None
-    consecutive_429 = 0
-    cooldown_until = 0.0
+    cooldown_until, consecutive_429 = load_cooldown()
+    if cooldown_until > time.time():
+        log(f"restored rate-limit cooldown: no queries for "
+            f"{int(cooldown_until - time.time())}s "
+            f"({consecutive_429} rate-limit(s) in a row)")
     stale_shown = False
     if not tile_cache:
         # Nothing cached and nothing fetched yet: say so honestly.
@@ -426,6 +448,8 @@ def main():
             if consecutive_429:
                 log(f"tile {tile_idx} OK after {consecutive_429} rate-limit(s); "
                     f"resuming normal {TILE_SPACING_SECONDS}s spacing")
+            if consecutive_429:
+                save_cooldown(0.0, 0)
             consecutive_429 = 0
         except urllib.error.HTTPError as e:
             if e.code == 429:
@@ -437,6 +461,7 @@ def main():
                 if retry_after:
                     cooldown = max(cooldown, min(retry_after, 3600))
                 cooldown_until = time.time() + cooldown
+                save_cooldown(cooldown_until, consecutive_429)
                 log(f"tile {tile_idx} ({lat},{lon}) HTTP 429 "
                     f"(#{consecutive_429} in a row); pausing ALL queries "
                     f"for {cooldown}s"
