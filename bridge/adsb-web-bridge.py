@@ -9,13 +9,21 @@ buy RTL-SDR hardware.
 
 Radius: Stan asked for 500 nm. The API caps one query at 250 nm, so
 the disc is tiled with 7 queries (center + 6 ring centers 433 nm out,
-hexagonal tiling) spaced 9 s apart to stay under the API rate limit
-(a rapid burst earned HTTP 429 on Dec 18, 2026). Each tile refreshes
-about once a minute; the merged map file is rewritten after each tile.
+hexagonal tiling) spaced 15 s apart to stay under the API rate limit.
+Each tile refreshes about every 105 s; the merged map file is rewritten
+after each tile.
+
+Rate-limit behavior (fixed Dec 18, 2026 evening): on HTTP 429 the
+bridge pauses ALL queries for a long cooldown (10 min, doubling on
+repeated 429s up to 30 min, longer if Retry-After says so) instead of
+retrying every couple of minutes and extending the limit. While
+limited it keeps serving the last-known aircraft with honestly aging
+seen/seen_pos values, and receiver.json is marked "(stale)".
 
 Stop this service before starting the real dump1090 receiver service:
 both write /run/dump1090-mutability/aircraft.json.
 """
+import email.utils
 import json
 import math
 import os
@@ -23,13 +31,16 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import timezone
 
 LAT = 32.94          # approximate reference point (Rancho Penasquitos area)
 LON = -117.14
 RADIUS_NM = 500
 TILE_RADIUS_NM = 250
-TILE_SPACING_SECONDS = 9
-TILE_MAX_AGE_SECONDS = 300
+TILE_SPACING_SECONDS = 15
+COOLDOWN_BASE_SECONDS = 600     # first 429: pause all queries 10 min
+COOLDOWN_MAX_SECONDS = 1800     # repeated 429s double up to 30 min
+STALE_AFTER_SECONDS = 180       # mark receiver.json stale past this
 OUT_DIR = os.environ.get("ADSB_BRIDGE_OUT", "/run/dump1090-mutability")
 USER_AGENT = "stan-adsb-web-bridge/1.0 (personal map)"
 
@@ -281,21 +292,122 @@ def fetch_tile(lat, lon):
         return json.load(resp)
 
 
-def main():
-    os.makedirs(OUT_DIR, exist_ok=True)
+
+def parse_retry_after(value):
+    """Retry-After header -> seconds, or None. Handles delta-seconds
+    and HTTP-date forms."""
+    if not value:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return int(value)
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return max(0, int(when.timestamp() - time.time()))
+    except Exception:
+        return None
+
+
+def write_receiver(stale):
+    version = "web bridge (adsb.lol, 500 nm)" + (" (stale)" if stale else "")
     atomic_write(os.path.join(OUT_DIR, "receiver.json"), {
         "lat": LAT,
         "lon": LON,
-        "version": "web bridge (adsb.lol, 500 nm)",
+        "version": version,
         "refresh": 10000,
     })
+
+
+def write_merged(tile_cache, messages_total):
+    """Merge all cached tiles (freshest record per hex wins) and write
+    aircraft.json. Tiles never expire into an empty map: while the API
+    is rate-limiting us, last-known aircraft keep being served with
+    seen/seen_pos aged by how old their tile is, so the map fades them
+    honestly instead of pretending they are fresh."""
+    now = time.time()
+    merged = {}
+    for fetched_at, records in tile_cache.values():
+        age = now - fetched_at
+        for hex_id, rec in records.items():
+            aged = dict(rec)
+            if "seen" in aged:
+                aged["seen"] = aged["seen"] + age
+            if "seen_pos" in aged:
+                aged["seen_pos"] = aged["seen_pos"] + age
+            prev = merged.get(hex_id)
+            if prev is None or aged.get("seen_pos", 99999) < prev.get("seen_pos", 99999):
+                merged[hex_id] = aged
+    messages_total += len(merged)
+    atomic_write(os.path.join(OUT_DIR, "aircraft.json"), {
+        "now": now,
+        "messages": messages_total,
+        "aircraft": list(merged.values()),
+    })
+    return messages_total, len(merged)
+
+
+CACHE_FILE = os.path.join(OUT_DIR, "tile-cache.json")
+
+
+def save_tile_cache(tile_cache):
+    """Persist last-known tiles so a service restart during a rate
+    limit does not empty the map. The systemd unit sets
+    RuntimeDirectoryPreserve=yes so this survives restarts."""
+    try:
+        atomic_write(CACHE_FILE,
+                     {str(k): [v[0], v[1]] for k, v in tile_cache.items()})
+    except Exception as e:
+        log(f"could not save tile cache: {e}")
+
+
+def load_tile_cache():
+    try:
+        with open(CACHE_FILE) as f:
+            raw = json.load(f)
+        cache = {int(k): (float(v[0]), v[1]) for k, v in raw.items()}
+        if cache:
+            newest = max(v[0] for v in cache.values())
+            log(f"restored {len(cache)} cached tile(s), newest "
+                f"{int(time.time() - newest)}s old")
+        return cache
+    except Exception:
+        return {}
+
+
+def main():
+    os.makedirs(OUT_DIR, exist_ok=True)
+    write_receiver(stale=False)
     log(f"adsb web bridge: {len(TILES)} tiles x {TILE_RADIUS_NM} nm covering "
         f"{RADIUS_NM} nm around {LAT},{LON}, {TILE_SPACING_SECONDS}s apart -> {OUT_DIR}")
-    tile_cache = {}   # tile index -> (fetched_at, {hex: record})
+    tile_cache = load_tile_cache()  # tile index -> (fetched_at, {hex: record})
     messages_total = 0
     tile_idx = 0
-    spacing = TILE_SPACING_SECONDS
+    started_at = time.time()
+    last_success = None
+    consecutive_429 = 0
+    cooldown_until = 0.0
+    stale_shown = False
+    if not tile_cache:
+        # Nothing cached and nothing fetched yet: say so honestly.
+        started_at -= STALE_AFTER_SECONDS + 1
+    messages_total, _ = write_merged(tile_cache, messages_total)
     while True:
+        now = time.time()
+        # Stale marker in receiver.json when data gets old.
+        stale = (now - (last_success or started_at)) > STALE_AFTER_SECONDS
+        if stale != stale_shown:
+            write_receiver(stale=stale)
+            stale_shown = stale
+            log("data is stale; receiver.json marked (stale)" if stale
+                else "data fresh again; stale marker cleared")
+        # Rate-limit cooldown: no queries at all, just keep serving
+        # last-known aircraft until it expires.
+        if now < cooldown_until:
+            messages_total, _ = write_merged(tile_cache, messages_total)
+            time.sleep(min(10.0, cooldown_until - now))
+            continue
         started = time.time()
         lat, lon = TILES[tile_idx]
         try:
@@ -309,32 +421,37 @@ def main():
                         continue
                 records[ac["hex"]] = convert(ac)
             tile_cache[tile_idx] = (time.time(), records)
-            spacing = TILE_SPACING_SECONDS
+            save_tile_cache(tile_cache)
+            last_success = time.time()
+            if consecutive_429:
+                log(f"tile {tile_idx} OK after {consecutive_429} rate-limit(s); "
+                    f"resuming normal {TILE_SPACING_SECONDS}s spacing")
+            consecutive_429 = 0
         except urllib.error.HTTPError as e:
-            spacing = min(spacing * 2, 120)
-            log(f"tile {tile_idx} ({lat},{lon}) HTTP {e.code}; spacing now {spacing}s")
+            if e.code == 429:
+                consecutive_429 += 1
+                cooldown = min(COOLDOWN_BASE_SECONDS * (2 ** (consecutive_429 - 1)),
+                               COOLDOWN_MAX_SECONDS)
+                retry_after = parse_retry_after(
+                    e.headers.get("Retry-After") if e.headers else None)
+                if retry_after:
+                    cooldown = max(cooldown, min(retry_after, 3600))
+                cooldown_until = time.time() + cooldown
+                log(f"tile {tile_idx} ({lat},{lon}) HTTP 429 "
+                    f"(#{consecutive_429} in a row); pausing ALL queries "
+                    f"for {cooldown}s"
+                    + (f" (Retry-After: {retry_after}s)" if retry_after else "")
+                    + "; serving last-known aircraft meanwhile")
+                messages_total, count = write_merged(tile_cache, messages_total)
+                log(f"last-known aircraft being served: {count}")
+                continue  # retry this same tile after the cooldown
+            log(f"tile {tile_idx} ({lat},{lon}) HTTP {e.code}")
         except Exception as e:
             log(f"tile {tile_idx} ({lat},{lon}) failed: {e}")
-        # Merge fresh tiles, freshest record per hex wins.
-        now = time.time()
-        merged = {}
-        for fetched_at, records in tile_cache.values():
-            if now - fetched_at > TILE_MAX_AGE_SECONDS:
-                continue
-            for hex_id, rec in records.items():
-                prev = merged.get(hex_id)
-                if prev is None or rec.get("seen_pos", 999) < prev.get("seen_pos", 999):
-                    merged[hex_id] = rec
-        if merged:
-            messages_total += len(merged)
-            atomic_write(os.path.join(OUT_DIR, "aircraft.json"), {
-                "now": now,
-                "messages": messages_total,
-                "aircraft": list(merged.values()),
-            })
+        messages_total, _ = write_merged(tile_cache, messages_total)
         tile_idx = (tile_idx + 1) % len(TILES)
         elapsed = time.time() - started
-        time.sleep(max(1.0, spacing - elapsed))
+        time.sleep(max(1.0, TILE_SPACING_SECONDS - elapsed))
 
 
 if __name__ == "__main__":
