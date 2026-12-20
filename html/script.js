@@ -754,143 +754,17 @@ function refreshPageTitle() {
 }
 
 // Refresh the detail window about the plane
-// ---- route lookup (selected plane only; source updated Dec 19 2026) ----
-// Primary: VRS standing data via adsb.lol (fresher; SWA4772 = KBNA-KSAN
-// there while adsbdb still had a stale KGSP-KBWI). Fallback: adsbdb.com
-// when standing data has no entry. Cached per callsign for the session,
-// including misses. Only airline-style callsigns are looked up.
-// A plausibility check compares the aircraft position with the claimed
-// route: if it is far from every leg, the blue line is suppressed and
-// the text says so instead of drawing a confident wrong route.
-var RouteCache = {};       // callsign -> route object, or false = unknown
-var RoutePending = {};     // callsign -> true while fetching
+// ---- route lookup: shared html/route.js ----
+// Both sources (VRS standing data + adsbdb) are fetched and scored
+// against position AND direction; see route.js header for the
+// Dec 20, 2026 audit that motivated this (reversed routes drawn
+// confidently, fallback never tried when VRS was implausible,
+// 200 nm threshold, never-expiring cache).
 var RouteDrawnKey = null;  // callsign+endpoints currently drawn, if any
-var ROUTE_PLAUSIBLE_NM = 200;  // max distance from a leg to trust it
-
-// ROUTE-MATH-BEGIN (pure functions, unit-tested with node)
-function routeHaversineNm(a, b) {  // a,b = [lon,lat]
-        var R = 3440.065;  // earth radius, nm
-        var dLat = (b[1] - a[1]) * Math.PI / 180.0;
-        var dLon = (b[0] - a[0]) * Math.PI / 180.0;
-        var la1 = a[1] * Math.PI / 180.0, la2 = b[1] * Math.PI / 180.0;
-        var h = Math.sin(dLat/2)*Math.sin(dLat/2) +
-                Math.cos(la1)*Math.cos(la2)*Math.sin(dLon/2)*Math.sin(dLon/2);
-        return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-function routeBearingRad(a, b) {  // initial bearing a->b, radians
-        var la1 = a[1] * Math.PI / 180.0, la2 = b[1] * Math.PI / 180.0;
-        var dLon = (b[0] - a[0]) * Math.PI / 180.0;
-        var y = Math.sin(dLon) * Math.cos(la2);
-        var x = Math.cos(la1)*Math.sin(la2) -
-                Math.sin(la1)*Math.cos(la2)*Math.cos(dLon);
-        return Math.atan2(y, x);
-}
-// Distance from pos to the great-circle SEGMENT a-b, nm. Cross-track
-// distance when the perpendicular foot falls on the segment, else
-// distance to the nearer endpoint (catches "past the destination").
-function routeSegmentDistNm(pos, a, b) {
-        var R = 3440.065;
-        var d13 = routeHaversineNm(a, pos) / R;
-        var segLen = routeHaversineNm(a, b);
-        if (segLen < 1) return routeHaversineNm(pos, a);
-        var th13 = routeBearingRad(a, pos), th12 = routeBearingRad(a, b);
-        var cross = Math.asin(Math.max(-1, Math.min(1,
-                Math.sin(d13) * Math.sin(th13 - th12)))) * R;
-        var along = Math.acos(Math.max(-1, Math.min(1,
-                Math.cos(d13) / Math.cos(cross / R)))) * R;
-        if (Math.cos(th13 - th12) < 0) along = -along;  // behind origin
-        if (along < 0) return routeHaversineNm(pos, a);
-        if (along > segLen) return routeHaversineNm(pos, b);
-        return Math.abs(cross);
-}
-// Pick the leg of route.airports closest to pos; report plausibility.
-function evaluateRoute(route, pos) {
-        if (!route || !route.airports || route.airports.length < 2)
-                return null;
-        var best = null;
-        for (var i = 0; i + 1 < route.airports.length; ++i) {
-                var o = route.airports[i], d = route.airports[i+1];
-                var dist = pos ? routeSegmentDistNm(pos,
-                        [o.longitude, o.latitude],
-                        [d.longitude, d.latitude]) : null;
-                if (best === null || (dist !== null && dist < best.distNm))
-                        best = { origin: o, destination: d, distNm: dist };
-        }
-        best.plausible = (best.distNm !== null &&
-                          best.distNm <= ROUTE_PLAUSIBLE_NM);
-        return best;
-}
-// ROUTE-MATH-END
 
 function routeAirportText(apt) {
         return (apt.icao_code || apt.iata_code || "?") + " " +
                (apt.municipality || apt.name || "");
-}
-function normalizeVrsRoute(data) {
-        if (!data || !data._airports || data._airports.length < 2)
-                return null;
-        var apts = data._airports.map(function(a) {
-                return { icao_code: a.icao, iata_code: a.iata,
-                         municipality: a.location, name: a.name,
-                         latitude: a.lat, longitude: a.lon };
-        });
-        if (apts.some(function(a) {
-                return typeof a.latitude !== "number" ||
-                       typeof a.longitude !== "number"; }))
-                return null;
-        return { airports: apts, codes: data.airport_codes || null,
-                 source: "VRS standing data" };
-}
-function normalizeAdsbdbRoute(data) {
-        var fr = data && data.response && data.response.flightroute;
-        if (!fr || !fr.origin || !fr.destination) return null;
-        return { airports: [fr.origin, fr.destination], codes: null,
-                 airline: (fr.airline && fr.airline.name) || null,
-                 source: "adsbdb" };
-}
-function routeForCallsign(callsign) {
-        if (!callsign || !/^[A-Z]{3}[0-9]{1,4}[A-Z]?$/.test(callsign))
-                return null;    // GA / N-number / no callsign: hide the line
-        if (callsign in RouteCache)
-                return RouteCache[callsign];
-        if (!RoutePending[callsign]) {
-                RoutePending[callsign] = true;
-                var vrsUrl = "https://vrs-standing-data.adsb.lol/routes/" +
-                        callsign.substring(0, 2) + "/" +
-                        encodeURIComponent(callsign) + ".json";
-                fetch(vrsUrl)
-                .then(function(resp) {
-                        if (!resp.ok) throw new Error(resp.status);
-                        return resp.json();
-                })
-                .then(function(data) {
-                        var route = normalizeVrsRoute(data);
-                        if (!route) throw new Error("no route");
-                        return route;
-                })
-                .catch(function() {
-                        // Fallback: adsbdb (older table, wider coverage)
-                        return fetch("https://api.adsbdb.com/v0/callsign/" +
-                                     encodeURIComponent(callsign))
-                        .then(function(resp) {
-                                if (!resp.ok) throw new Error(resp.status);
-                                return resp.json();
-                        })
-                        .then(function(data) {
-                                return normalizeAdsbdbRoute(data) || false;
-                        })
-                        .catch(function() { return false; });
-                })
-                .then(function(route) {
-                        RouteCache[callsign] = route;
-                        delete RoutePending[callsign];
-                        var sel = (typeof SelectedPlane !== "undefined") ?
-                                  Planes[SelectedPlane] : null;
-                        if (sel && sel.flight === callsign)
-                                refreshSelected();
-                });
-        }
-        return undefined;       // lookup in flight
 }
 
 // Great-circle points between two lon/lat pairs, via slerp between
@@ -1077,26 +951,30 @@ function refreshSelected() {
                 $('#infoblock_type').css('display','none');
         }
 
-        var route = routeForCallsign(selected.flight);
-        if (route === null) {
+        var bundle = RouteLookup.forCallsign(selected.flight,
+                                             refreshSelected);
+        if (bundle === null) {
                 $('#infoblock_route').css('display','none');
                 clearRouteLine();
-        } else if (route === undefined) {
+        } else if (bundle === undefined) {
                 $('#selected_route').text('looking up\u2026');
                 $('#infoblock_route').css('display','');
                 clearRouteLine();
-        } else if (route === false) {
+        } else if (bundle === false) {
                 $('#selected_route').text('unknown');
                 $('#infoblock_route').css('display','');
                 clearRouteLine();
         } else {
-                var ev = evaluateRoute(route, selected.position);
+                var ev = RouteLookup.evaluate(bundle, selected.position,
+                                              selected);
                 var txt = routeAirportText(ev.origin) + ' \u2192 ' +
                           routeAirportText(ev.destination);
-                if (route.codes && route.airports.length > 2)
-                        txt += ' (full route ' + route.codes + ')';
-                if (route.airline)
-                        txt += ' (' + route.airline + ')';
+                if (ev.codes && ev.nAirports > 2)
+                        txt += ' (full route ' + ev.codes + ')';
+                if (ev.airline)
+                        txt += ' (' + ev.airline + ')';
+                if (ev.reversed)
+                        txt += ' (direction from track)';
                 if (ev.distNm === null) {
                         txt += ' \u2014 unverified, no position';
                         clearRouteLine();

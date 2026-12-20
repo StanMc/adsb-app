@@ -94,73 +94,23 @@ function searchAircraft(list, query, limit) {
   return out;
 }
 
-function haversineNm(a, b) {  // a,b = [lon,lat]
-  var R = 3440.065;
-  var dLat = (b[1] - a[1]) * Math.PI / 180;
-  var dLon = (b[0] - a[0]) * Math.PI / 180;
-  var la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
-  var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-          Math.cos(la1) * Math.cos(la2) *
-          Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-function bearingRad(a, b) {
-  var la1 = a[1] * Math.PI / 180, la2 = b[1] * Math.PI / 180;
-  var dLon = (b[0] - a[0]) * Math.PI / 180;
-  var y = Math.sin(dLon) * Math.cos(la2);
-  var x = Math.cos(la1) * Math.sin(la2) -
-          Math.sin(la1) * Math.cos(la2) * Math.cos(dLon);
-  return Math.atan2(y, x);
-}
+/* Route logic is shared with the classic UI in html/route.js
+   (both sources scored vs position+direction; see its header). */
+var RouteLookup = (typeof module !== 'undefined' && module.exports &&
+                   typeof document === 'undefined')
+  ? require('./route.js') : window.RouteLookup;
+function haversineNm(a, b) { return RouteLookup.haversineNm(a, b); }
 function segmentDistNm(pos, a, b) {
-  var R = 3440.065;
-  var d13 = haversineNm(a, pos) / R;
-  var segLen = haversineNm(a, b);
-  if (segLen < 1) return haversineNm(pos, a);
-  var th13 = bearingRad(a, pos), th12 = bearingRad(a, b);
-  var cross = Math.asin(Math.max(-1, Math.min(1,
-      Math.sin(d13) * Math.sin(th13 - th12)))) * R;
-  var along = Math.acos(Math.max(-1, Math.min(1,
-      Math.cos(d13) / Math.cos(cross / R)))) * R;
-  if (Math.cos(th13 - th12) < 0) along = -along;
-  if (along < 0) return haversineNm(pos, a);
-  if (along > segLen) return haversineNm(pos, b);
-  return Math.abs(cross);
+  return RouteLookup.segmentDistNm(pos, a, b);
 }
-var ROUTE_PLAUSIBLE_NM = 200;
-function evaluateRoute(route, pos) {
-  if (!route || !route.airports || route.airports.length < 2) return null;
-  var best = null;
-  for (var i = 0; i + 1 < route.airports.length; i++) {
-    var o = route.airports[i], d = route.airports[i + 1];
-    var dist = pos ? segmentDistNm(pos, [o.longitude, o.latitude],
-                                   [d.longitude, d.latitude]) : null;
-    if (best === null || (dist !== null && dist < best.distNm)) {
-      best = { origin: o, destination: d, distNm: dist };
-    }
-  }
-  best.plausible = (best.distNm !== null &&
-                    best.distNm <= ROUTE_PLAUSIBLE_NM);
-  return best;
+function evaluateRoute(route, pos, ac) {
+  return RouteLookup.evaluate({ candidates: [route] }, pos, ac || null);
 }
 function normalizeVrsRoute(data) {
-  if (!data || !data._airports || data._airports.length < 2) return null;
-  var apts = data._airports.map(function (a) {
-    return { icao_code: a.icao, iata_code: a.iata, municipality: a.location,
-             name: a.name, latitude: a.lat, longitude: a.lon };
-  });
-  if (apts.some(function (a) {
-    return typeof a.latitude !== 'number' ||
-           typeof a.longitude !== 'number';
-  })) return null;
-  return { airports: apts, source: 'VRS standing data' };
+  return RouteLookup.normalizeVrsRoute(data);
 }
 function normalizeAdsbdbRoute(data) {
-  var fr = data && data.response && data.response.flightroute;
-  if (!fr || !fr.origin || !fr.destination) return null;
-  return { airports: [fr.origin, fr.destination],
-           airline: (fr.airline && fr.airline.name) || null,
-           source: 'adsbdb' };
+  return RouteLookup.normalizeAdsbdbRoute(data);
 }
 function fmtInt(n) {
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -689,40 +639,6 @@ function drawRouteLine(callsign, ev) {
     routeFeatures.push(marker);
   });
 }
-function routeForCallsign(callsign) {
-  if (!callsign || !/^[A-Z]{3}[0-9]{1,4}[A-Z]?$/.test(callsign)) return null;
-  if (callsign in state.routeCache) return state.routeCache[callsign];
-  if (!state.routePending[callsign]) {
-    state.routePending[callsign] = true;
-    var vrsUrl = 'https://vrs-standing-data.adsb.lol/routes/' +
-      callsign.substring(0, 2) + '/' + encodeURIComponent(callsign) + '.json';
-    fetch(vrsUrl)
-      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-      .then(function (data) {
-        var route = normalizeVrsRoute(data);
-        if (!route) throw new Error('no route');
-        return route;
-      })
-      .catch(function () {
-        return fetch('https://api.adsbdb.com/v0/callsign/' +
-                     encodeURIComponent(callsign))
-          .then(function (r) {
-            if (!r.ok) throw new Error(r.status);
-            return r.json();
-          })
-          .then(function (data) { return normalizeAdsbdbRoute(data) || false; })
-          .catch(function () { return false; });
-      })
-      .then(function (route) {
-        state.routeCache[callsign] = route;
-        delete state.routePending[callsign];
-        var sel = state.aircraft[state.selectedHex];
-        if (sel && callsignOf(sel.ac) === callsign) updateSelectedCard();
-      });
-  }
-  return undefined;  // lookup in flight
-}
-
 /* ---------- selected card ---------- */
 function airportCode(apt) { return apt.icao_code || apt.iata_code || '?'; }
 function airportPlace(apt) { return apt.municipality || apt.name || ''; }
@@ -754,19 +670,19 @@ function updateSelectedCard() {
 
   var routeEl = $('sel_route');
   var callsign = callsignOf(ac);
-  var route = routeForCallsign(callsign);
-  if (route === undefined) {
+  var bundle = RouteLookup.forCallsign(callsign, updateSelectedCard);
+  if (bundle === undefined) {
     routeEl.hidden = false;
     routeEl.innerHTML = '<div class="muted small">Looking up route&hellip;</div>';
     clearRouteLine();
-  } else if (!route) {
+  } else if (!bundle) {
     routeEl.hidden = true;
     routeEl.innerHTML = '';
     clearRouteLine();
   } else {
     var pos = (typeof ac.lon === 'number' && typeof ac.lat === 'number')
       ? [ac.lon, ac.lat] : null;
-    var ev = evaluateRoute(route, pos);
+    var ev = RouteLookup.evaluate(bundle, pos, ac);
     routeEl.hidden = false;
     var html = '<div class="route-main"><div>' + esc(airportCode(ev.origin)) +
       '<small>' + esc(airportPlace(ev.origin)) + '</small></div>' +
@@ -777,8 +693,9 @@ function updateSelectedCard() {
         'aircraft position (' + Math.round(ev.distNm) +
         ' nm off route) \u2014 line hidden.</div>';
     }
-    html += '<div class="route-src">Route: ' + esc(route.source) +
-      (route.airline ? ' \u00b7 ' + esc(route.airline) : '') + '</div>';
+    html += '<div class="route-src">Route: ' + esc(ev.source) +
+      (ev.airline ? ' \u00b7 ' + esc(ev.airline) : '') +
+      (ev.reversed ? ' \u00b7 direction from track' : '') + '</div>';
     routeEl.innerHTML = html;
     drawRouteLine(callsign, ev);
   }
