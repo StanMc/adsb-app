@@ -56,6 +56,7 @@ ColorByCategory = {
         ground   : { h: 0,   s: 0,  l: 55 },  // muted gray
         unknown  : { h: 0,   s: 0,  l: 38 },  // darker gray
         emergency: { h: 0,   s: 85, l: 50 },  // red (7500/7600/7700)
+        plusone  : { h: 0,   s: 100, l: 52 },  // vivid pure red #ff1a1a-ish (Plus One Flyers, plusone.js); must not read as amber GA
 
         // Changes added to the color of the currently selected plane
         selected : { h: 0, s: -5,  l: +18 },

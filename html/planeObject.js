@@ -350,6 +350,16 @@ PlaneObject.prototype.getMarkerColor = function() {
                 flight: this.flight, squawk: this.squawk,
                 altitude: this.altitude, speed: this.speed
         });
+        // Plus One Flyers fleet aircraft are red, overriding category
+        // color (shared list in plusone.js, Dec 20 2026). Emergency
+        // squawk stays emergency (also red); selected brightening and
+        // stale paling below still apply.
+        if (category !== 'emergency' &&
+            typeof isPlusOneTail === 'function' &&
+            isPlusOneTail({ registration: this.registration,
+                            flight: this.flight })) {
+                category = 'plusone';
+        }
         var base = ColorByCategory[category] || ColorByCategory.unknown;
         var h = base.h, s = base.s, l = base.l;
 
@@ -389,10 +399,18 @@ PlaneObject.prototype.updateIcon = function() {
         var opacity = (this.position_from_mlat ? 0.75 : 1.0);
         var outline = (this.position_from_mlat ? OutlineMlatColor : OutlineADSBColor);
         var baseMarker = getBaseMarker(this.category, this.icaotype);
-        var weight = ((this.selected ? 2 : 1) / baseMarker.scale).toFixed(1);
+        // Plus One: thick white halo + 1.3x scale so the vivid red
+        // cannot be confused with amber GA (Stan, Dec 20 2026).
+        var plusOne = (typeof isPlusOneTail === 'function' &&
+            isPlusOneTail({ registration: this.registration,
+                            flight: this.flight }));
+        if (plusOne) outline = '#ffffff';
+        var scaleFactor = plusOne ? 1.3 : 1.0;
+        var weight = (((this.selected || plusOne) ? 2.6 : 1) /
+                      baseMarker.scale).toFixed(1);
         var rotation = (this.track === null ? 0 : this.track);
 
-        var svgKey = col + '!' + outline + '!' + baseMarker.key + '!' + weight;
+        var svgKey = col + '!' + outline + '!' + baseMarker.key + '!' + weight + '!' + scaleFactor;
         var styleKey = opacity + '!' + rotation;
 
         if (this.markerStyle === null || this.markerIcon === null || this.markerSvgKey != svgKey) {
@@ -402,7 +420,7 @@ PlaneObject.prototype.updateIcon = function() {
                         anchor: baseMarker.anchor,
                         anchorXUnits: 'pixels',
                         anchorYUnits: 'pixels',
-                        scale: baseMarker.scale,
+                        scale: baseMarker.scale * scaleFactor,
                         imgSize: baseMarker.size,
                         src: svgPathToURI(baseMarker.path, baseMarker.size, outline, weight, col),
                         rotation: (baseMarker.noRotate ? 0 : rotation * Math.PI / 180.0),

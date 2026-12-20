@@ -117,3 +117,37 @@ shown at map zoom 7–14, TAC at zoom 9–14 (try TAC at zoom 11 over
 San Diego); outside those zooms the street map shows and the picker
 hint says which way to zoom. Aircraft icons/trails/route/highlight
 draw above the chart. **Not for navigation.**
+
+## Modern UI prototype (Dec 20, 2026)
+
+Stan-approved concept built alongside the classic UI, which is
+untouched: **http://100.86.171.7:8080/dump1090/modern.html**
+(Tailscale; `http://127.0.0.1:8080/dump1090/modern.html` on the Air).
+Dark, map-first layout with floating panels: header with live count,
+data source/age and search (callsign/tail/airport); category filter
+chips with counts; selected-aircraft card (type/make/model, route
+with the same VRS/adsbdb lookup and 200 nm plausibility rule, four
+big stats, details expand); LiveATC player card with the same
+transcribe-and-highlight behavior (magenta ring, click-to-select,
+one session, busy in a second tab); Streets / FAA Sectional / FAA
+TAC / Dark layer switcher (charts over streets, persisted); legend,
+range rings, smoothed selected trail (all-aircraft trails behind a
+toggle), nearest-to-KMYF list, responsive bottom-sheet rail.
+Files: `html/modern.html`, `html/modern.css`, `html/modern.js`
+(reuses bundled OpenLayers 3.17, `config.js` palette,
+`planeObject.js` classify/smooth). Pure helpers are unit-tested:
+`node tests/test_modern_ui.js`. `modern.html?selftest=1` exercises
+selection plus two successive highlight rings and reports in-page.
+
+## Plus One Flyers red (Dec 20, 2026)
+
+Plus One Flyers fleet aircraft are colored **red on both maps**
+(classic and modern), overriding category color; emergency squawk
+is also red and the magenta transcription ring stays distinct.
+The 80-tail fleet list lives in one shared file, `html/plusone.js`
+(ScheduleMaster, extracted 2026-12-20), loaded by both
+`gmap.html` and `modern.html`; matching is on registration, then
+callsign (GA callsign = tail). Classic: palette entry in
+`config.js`, override in `planeObject.js` getMarkerColor, legend
+entry in `gmap.html`. Modern: red markers, "Plus One" filter chip
+with live count, legend entry, selected-card badge.
