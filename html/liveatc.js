@@ -30,6 +30,15 @@
     '<input type="checkbox" id="liveatc_transcribe"> ' +
     'Transcribe &amp; highlight</label> ' +
     '<span id="liveatc_tr_status" style="color:#9cf;"></span></div>' +
+    '<div style="margin-top:4px;">' +
+    '<label style="cursor:pointer;" ' +
+    'title="When you select an aircraft, switch LiveATC to the ' +
+    'frequency it is most likely on (inferred from position, ' +
+    'altitude and flight phase)">' +
+    '<input type="checkbox" id="liveatc_autotune"> ' +
+    'Auto-tune on select</label></div>' +
+    '<div id="liveatc_autotune_reason" ' +
+    'style="color:#9cf;font-size:12px;margin-top:2px;"></div>' +
     '<div id="liveatc_transcript" style="display:none;margin-top:6px;' +
     'max-height:180px;overflow-y:auto;background:#111122;' +
     'border:1px solid #444;padding:4px 6px;font-size:12px;' +
@@ -45,6 +54,15 @@
   var toggle = document.getElementById('liveatc_transcribe');
   var trStatus = document.getElementById('liveatc_tr_status');
   var transcript = document.getElementById('liveatc_transcript');
+  var autotuneToggle = document.getElementById('liveatc_autotune');
+  var autotuneReason =
+    document.getElementById('liveatc_autotune_reason');
+  var feedsLoaded = false;
+  var pendingAutoTune = null;
+  try {
+    autotuneToggle.checked =
+      localStorage.getItem('AutoTuneOnSelect') === '1';
+  } catch (e) { /* private mode */ }
   var audio = new Audio();
   audio.preload = 'none';
   var playing = false;
@@ -65,6 +83,15 @@
         opt.textContent = f.name + ' — ' + f.freq;
         groups[f.group].appendChild(opt);
       });
+      feedsLoaded = data.feeds.length > 0;
+      if (autotuneToggle.checked && pendingAutoTune) {
+        var pending = pendingAutoTune;
+        pendingAutoTune = null;
+        applyAutoTune(pending);
+      } else if (autotuneToggle.checked &&
+                 typeof SelectedPlane !== 'undefined' && SelectedPlane) {
+        window.LiveATCAutoTuneSelect(SelectedPlane);
+      }
     })
     .catch(function () { status.textContent = 'proxy offline'; });
 
@@ -254,6 +281,75 @@
     }
   });
 
+  /* ---------- auto-tune on select (shared autotune.js) ----------
+     Same inference + toggle persistence as the modern UI.
+     script.js selectPlaneByHex() calls LiveATCAutoTuneSelect.
+     Manual feed change wins until the next selection; no
+     confident inference = no switch, reason shown. No autoplay. */
+  function applyAutoTune(ac) {
+    if (!autotuneToggle.checked || !ac ||
+        typeof AutoTune === 'undefined') { return null; }
+    var r = AutoTune.infer(ac);
+    var cs = (ac.flight || '').trim() || ac.hex || 'aircraft';
+    if (!r.mount) {
+      autotuneReason.textContent =
+        'No auto-tune for ' + cs + ': ' + r.reason + '.';
+      return r;
+    }
+    if (!feedsLoaded) {
+      pendingAutoTune = ac;
+      autotuneReason.textContent =
+        'Auto-tune queued for ' + cs + ' (feeds loading\u2026)';
+      return r;
+    }
+    var exists = false;
+    for (var i = 0; i < select.options.length; i++) {
+      if (select.options[i].value === r.mount) { exists = true; }
+    }
+    if (!exists) {
+      autotuneReason.textContent =
+        'No auto-tune for ' + cs + ': feed ' + r.mount + ' not loaded.';
+      return r;
+    }
+    var changed = select.value !== r.mount;
+    select.value = r.mount;
+    autotuneReason.textContent =
+      'Auto-tuned: ' + r.facility + ' ' + r.freq + ' \u2014 ' +
+      cs + ' ' + r.reason + '.' +
+      (playing ? '' : ' Press Play to listen.');
+    if (changed && playing) { start(); }  // transcribe follows
+    return r;
+  }
+  window.LiveATCAutoTuneSelect = function (hex) {
+    if (!autotuneToggle.checked) { return; }
+    var plane = (typeof Planes !== 'undefined') ? Planes[hex] : null;
+    if (!plane || !plane.position) { return; }
+    applyAutoTune({
+      hex: hex, flight: plane.flight,
+      lat: plane.position[1], lon: plane.position[0],
+      altitude: plane.altitude, speed: plane.speed,
+      track: plane.track, vert_rate: plane.vert_rate,
+      category: plane.category, t: plane.icaotype
+    });
+  };
+  autotuneToggle.addEventListener('change', function () {
+    try {
+      localStorage.setItem('AutoTuneOnSelect',
+                           autotuneToggle.checked ? '1' : '0');
+    } catch (e) { /* private mode */ }
+    if (autotuneToggle.checked) {
+      if (typeof SelectedPlane !== 'undefined' && SelectedPlane) {
+        window.LiveATCAutoTuneSelect(SelectedPlane);
+      } else {
+        autotuneReason.textContent =
+          'Auto-tune on \u2014 select an aircraft.';
+      }
+    } else {
+      pendingAutoTune = null;
+      autotuneReason.textContent = 'Auto-tune off.';
+    }
+  });
+
   /* ---------- playback ---------- */
   function start() {
     if (!select.value) { status.textContent = "feeds not loaded yet"; return; }
@@ -285,6 +381,11 @@
   }
   button.addEventListener('click', function () { playing ? stop() : start(); });
   select.addEventListener('change', function () {
+    if (autotuneToggle.checked) {
+      autotuneReason.textContent =
+        'Manual selection \u2014 auto-tune resumes on next ' +
+        'aircraft select.';
+    }
     if (playing) { start(); }  // start() retunes + switches transcription
   });
   volume.addEventListener('input', function () { audio.volume = volume.value / 100; });

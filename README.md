@@ -151,3 +151,24 @@ callsign (GA callsign = tail). Classic: palette entry in
 `config.js`, override in `planeObject.js` getMarkerColor, legend
 entry in `gmap.html`. Modern: red markers, "Plus One" filter chip
 with live count, legend entry, selected-card badge.
+
+## Auto-tune on aircraft select (Dec 20, 2026)
+
+Both maps have an **"Auto-tune on select"** toggle in the LiveATC
+player (default off, persisted in `localStorage['AutoTuneOnSelect']`,
+shared by classic + modern). ADS-B does not broadcast the frequency
+an aircraft is on, so shared `html/autotune.js` infers the likely
+facility from position, altitude, vertical rate, heading and ground
+state: ground/pattern/final at SAN/MYF/SEE/CRQ/SNA -> that tower
+(SAN ground uses the combined ramp/del/gnd/twr feed; SNA uses
+119.900, never the dead 126.800 feed); San Diego terminal traffic ->
+SoCal sector by bearing from KSAN (East 124.350, NW 125.300, West
+119.600, Del Mar 127.300, South Bay 125.150); above FL180, GA
+enroute, low near a no-feed tower (Miramar/Brown/Oceanside), or
+outside the terminal area -> **no switch**, with the reason shown in
+the player. Selecting an aircraft (map, search, transcript line,
+nearest list, classic table) retunes the feed if playing
+(transcription follows) or sets the picker if not (no autoplay).
+Manual feed change wins until the next selection. Sector boundaries
+are approximations; handoffs can precede/follow the switch.
+Tests: `node tests/test_autotune.js`.

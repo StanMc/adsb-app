@@ -213,6 +213,13 @@ button { font: inherit; cursor: pointer; }
 }
 .pill-toggle[aria-pressed="true"] { background: #701a75; color: #fae8ff;
   border-color: #d946ef; }
+.autotune-row { display: flex; align-items: center; gap: 9px;
+  margin-top: 11px; }
+.autotune-row .pill-toggle { text-transform: none; letter-spacing: 0;
+  font-size: 12px; }
+.autotune-row .pill-toggle[aria-pressed="true"] { background: #14532d;
+  color: #dcfce7; border-color: #22c55e; }
+#atc_autotune_reason { flex: 1; line-height: 1.35; }
 .volume-row { display: flex; align-items: center; gap: 9px; margin-top: 11px;
   font-size: 11px; color: #93a4bd; }
 .volume-row input { flex: 1; accent-color: #38bdf8; min-height: 28px; }

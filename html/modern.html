@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>San Diego ADS-B — Modern (prototype)</title>
 <link rel="stylesheet" href="ol3/ol-3.17.1.css" type="text/css">
-<link rel="stylesheet" href="modern.css?v=20261220-1200">
+<link rel="stylesheet" href="modern.css?v=20261220-1330">
 <script src="ol3/ol-3.17.1.js" type="text/javascript"></script>
 <script src="config.js?v=20261219-0745"></script>
 <script src="planeObject.js?v=20261219-0745"></script>
@@ -83,6 +83,11 @@
         <button id="atc_transcribe" class="pill-toggle" aria-pressed="false"
                 title="Transcribe the feed you are listening to and highlight matched callsigns in magenta">Transcribe</button>
       </div>
+      <div class="autotune-row">
+        <button id="atc_autotune" class="pill-toggle" aria-pressed="false"
+                title="When you select an aircraft, switch LiveATC to the frequency it is most likely on (inferred from position, altitude and flight phase)">Auto-tune on select</button>
+        <span id="atc_autotune_reason" class="muted small"></span>
+      </div>
       <div class="volume-row">
         <label for="atc_volume">Volume</label>
         <input id="atc_volume" type="range" min="0" max="100" value="80">
@@ -99,6 +104,7 @@
 </main>
 
 <script src="route.js?v=20261220-1230"></script>
-<script src="modern.js?v=20261220-1230"></script>
+<script src="autotune.js?v=20261220-1330"></script>
+<script src="modern.js?v=20261220-1330"></script>
 </body>
 </html>

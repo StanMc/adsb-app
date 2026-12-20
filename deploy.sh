@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 cp bridge/adsb-web-bridge.py ~/adsb-web-bridge.py
 cp proxy/liveatc-proxy.py proxy/transcribe.py proxy/callsign_match.py ~/
 cp ADS-B-README.md ~/ADS-B-README.md
-sudo cp html/gmap.html html/script.js html/planeObject.js html/liveatc.js html/modern.html html/modern.css html/modern.js html/plusone.js html/route.js /usr/share/dump1090-mutability/html/
+sudo cp html/gmap.html html/script.js html/planeObject.js html/liveatc.js html/modern.html html/modern.css html/modern.js html/plusone.js html/route.js html/autotune.js /usr/share/dump1090-mutability/html/
 sudo cp html/config.js /etc/dump1090-mutability/config.js
 sudo cp systemd/adsb-web-bridge.service systemd/liveatc-proxy.service /etc/systemd/system/
 sudo mkdir -p /etc/systemd/system/adsb-web-bridge.service.d /etc/systemd/system/dump1090-mutability.service.d

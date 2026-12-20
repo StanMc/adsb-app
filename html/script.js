@@ -1221,6 +1221,14 @@ function selectPlaneByHex(hex,autofollow) {
         } 
 
         refreshSelected();
+
+        // Auto-tune LiveATC to the selected aircraft's likely
+        // frequency (liveatc.js + shared autotune.js; no-op when
+        // the toggle is off or the panel has not loaded yet).
+        if (SelectedPlane !== null &&
+            typeof window.LiveATCAutoTuneSelect === 'function') {
+                window.LiveATCAutoTuneSelect(SelectedPlane);
+        }
 }
 
 function toggleFollowSelected() {

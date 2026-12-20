@@ -736,6 +736,9 @@ function selectAircraft(hex, center) {
   }
   updateSelectedCard();
   rebuildTrails();
+  if (entry && typeof applyAutoTune === 'function') {
+    applyAutoTune(entry.ac);
+  }
 }
 map.on('click', function (evt) {
   var found = null;
@@ -1029,13 +1032,21 @@ var atc = {
   session: 'modern-' + Math.random().toString(36).slice(2) +
            Date.now().toString(36),
   audio: new Audio(), playing: false, feedsLoaded: false,
-  transcribe: false, poll: null, lastLineId: 0
+  transcribe: false, poll: null, lastLineId: 0,
+  autoTune: false, pendingAutoTune: null
 };
+try {
+  atc.autoTune = localStorage.getItem('AutoTuneOnSelect') === '1';
+} catch (e) { /* private mode */ }
 atc.audio.preload = 'none';
 var atcFeed = $('atc_feed'), atcPlay = $('atc_play'),
     atcStatus = $('atc_status'), atcFacility = $('atc_facility'),
     atcVolume = $('atc_volume'), atcToggle = $('atc_transcribe'),
-    atcTrStatus = $('atc_tr_status'), transcriptEl = $('atc_transcript');
+    atcTrStatus = $('atc_tr_status'), transcriptEl = $('atc_transcript'),
+    atcAutoTuneBtn = $('atc_autotune'),
+    atcAutoTuneReason = $('atc_autotune_reason');
+atcAutoTuneBtn.setAttribute('aria-pressed',
+                            atc.autoTune ? 'true' : 'false');
 
 function feedLabel() {
   var opt = atcFeed.options[atcFeed.selectedIndex];
@@ -1059,12 +1070,77 @@ fetch(PROXY_BASE + '/feeds.json')
     atc.feedsLoaded = data.feeds.length > 0;
     atcFacility.textContent = feedLabel();
     atcStatus.textContent = 'private listening only';
+    if (atc.autoTune && atc.pendingAutoTune) {
+      var pending = atc.pendingAutoTune;
+      atc.pendingAutoTune = null;
+      applyAutoTune(pending);
+    } else if (atc.autoTune && state.selectedHex &&
+               state.aircraft[state.selectedHex]) {
+      applyAutoTune(state.aircraft[state.selectedHex].ac);
+    }
   })
   .catch(function () {
     atcFacility.textContent = 'LiveATC proxy offline';
     atcStatus.textContent = 'proxy offline';
   });
 
+/* ---------- auto-tune on select (shared autotune.js) ----------
+   Infers the facility the selected aircraft is most likely on and
+   retunes the player. Default off, persisted. Manual feed change
+   wins until the next selection; no confident inference = no
+   switch, with the reason shown. Never autoplays audio. */
+function applyAutoTune(ac) {
+  if (!atc.autoTune || !ac) return null;
+  if (typeof AutoTune === 'undefined') return null;
+  var r = AutoTune.infer(ac);
+  var cs = callsignOf(ac);
+  if (!r.mount) {
+    atcAutoTuneReason.textContent =
+      'No auto-tune for ' + cs + ': ' + r.reason + '.';
+    return r;
+  }
+  if (!atc.feedsLoaded) {
+    atc.pendingAutoTune = ac;
+    atcAutoTuneReason.textContent =
+      'Auto-tune queued for ' + cs + ' (feeds loading\u2026)';
+    return r;
+  }
+  var exists = false;
+  for (var i = 0; i < atcFeed.options.length; i++) {
+    if (atcFeed.options[i].value === r.mount) exists = true;
+  }
+  if (!exists) {
+    atcAutoTuneReason.textContent =
+      'No auto-tune for ' + cs + ': feed ' + r.mount + ' not loaded.';
+    return r;
+  }
+  var changed = atcFeed.value !== r.mount;
+  atcFeed.value = r.mount;
+  atcFacility.textContent = feedLabel();
+  atcAutoTuneReason.textContent =
+    'Auto-tuned: ' + r.facility + ' ' + r.freq + ' \u2014 ' +
+    cs + ' ' + r.reason + '.' +
+    (atc.playing ? '' : ' Press Play to listen.');
+  if (changed && atc.playing) atcStart();  // retune; transcribe follows
+  return r;
+}
+atcAutoTuneBtn.addEventListener('click', function () {
+  atc.autoTune = !atc.autoTune;
+  atcAutoTuneBtn.setAttribute('aria-pressed',
+                              atc.autoTune ? 'true' : 'false');
+  try {
+    localStorage.setItem('AutoTuneOnSelect', atc.autoTune ? '1' : '0');
+  } catch (e) { /* private mode */ }
+  if (atc.autoTune) {
+    var entry = state.aircraft[state.selectedHex];
+    if (entry) applyAutoTune(entry.ac);
+    else atcAutoTuneReason.textContent =
+      'Auto-tune on \u2014 select an aircraft.';
+  } else {
+    atc.pendingAutoTune = null;
+    atcAutoTuneReason.textContent = 'Auto-tune off.';
+  }
+});
 function trPost(path, body) {
   return fetch(PROXY_BASE + path, {
     method: 'POST',
@@ -1211,6 +1287,10 @@ atcPlay.addEventListener('click', function () {
 });
 atcFeed.addEventListener('change', function () {
   atcFacility.textContent = feedLabel();
+  if (atc.autoTune) {
+    atcAutoTuneReason.textContent =
+      'Manual selection \u2014 auto-tune resumes on next aircraft select.';
+  }
   if (atc.playing) atcStart();  // retune + transcription follows
 });
 atcVolume.addEventListener('input', function () {
@@ -1243,6 +1323,16 @@ function maybeSelfTest() {
            haversineNm([REF.lon, REF.lat], [eb.lon, eb.lat]);
   })[0] || hexes[0];
   selectAircraft(airliner, true);
+  // Auto-tune: two successive selections — MYF pattern switches the
+  // feed, high enroute does not (reason shown, feed unchanged).
+  atc.autoTune = true;
+  var at1 = applyAutoTune({ lat: 32.83, lon: -117.15, altitude: 1400,
+    speed: 90, vert_rate: 0, flight: 'N738QA', t: 'C172' });
+  var feedAfterAt1 = atcFeed.value;
+  var at2 = applyAutoTune({ lat: 33.5, lon: -116.5, altitude: 35000,
+    speed: 450, vert_rate: 0, flight: 'TEST350', category: 'A5' });
+  var feedAfterAt2 = atcFeed.value;
+  var atReason = atcAutoTuneReason.textContent;
   var first = highlightAircraft(hexes[0]);
   var second = highlightAircraft(hexes[1]);
   var ringCount = highlightFeatures.getLength();
@@ -1253,7 +1343,10 @@ function maybeSelfTest() {
     ' ring1=' + first + ' ring2=' + second +
     ' rings_on_map=' + ringCount +
     ' layer=' + state.layer +
-    ' feeds_loaded=' + atc.feedsLoaded;
+    ' feeds_loaded=' + atc.feedsLoaded +
+    ' autotune1=' + (at1 && at1.mount) + '/' + feedAfterAt1 +
+    ' autotune2=' + (at2 && at2.mount) + '/' + feedAfterAt2 +
+    ' autotune_reason=' + atReason;
   document.title = 'SELFTEST rings=' + ringCount;
 }
 (function () {
@@ -1264,7 +1357,8 @@ function maybeSelfTest() {
   if (zm) map.getView().setZoom(Number(zm[1]));
 })();
 window.__modernTest = {
-  state: state, selectAircraft: selectAircraft,
+  state: state, selectAircraft: selectAircraft, atc: atc,
+  applyAutoTune: applyAutoTune,
   highlightAircraft: highlightAircraft, applyLayer: applyLayer,
   searchAircraft: searchAircraft, filterMatch: filterMatch,
   highlightCount: function () { return highlightFeatures.getLength(); },
