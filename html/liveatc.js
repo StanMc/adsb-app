@@ -73,11 +73,13 @@
   var highlightFeatures = null;
   var highlights = {};  // hex -> {feature, expires}
   function ensureHighlightLayer() {
-    if (highlightFeatures || typeof OLMap === 'undefined' || !OLMap ||
+    if (highlightFeatures) { return true; }
+    if (typeof OLMap === 'undefined' || !OLMap ||
         typeof ol === 'undefined') { return false; }
     highlightFeatures = new ol.Collection();
     OLMap.addLayer(new ol.layer.Vector({
       name: 'atc_highlight',
+      zIndex: 1000,
       source: new ol.source.Vector({ features: highlightFeatures })
     }));
     setInterval(tickHighlights, 250);
@@ -85,7 +87,7 @@
   }
   function tickHighlights() {
     var now = Date.now();
-    var pulse = 15 + 5 * Math.sin(now / 280);
+    var pulse = 19 + 6 * Math.sin(now / 280);
     Object.keys(highlights).forEach(function (hex) {
       var h = highlights[hex];
       var plane = (typeof Planes !== 'undefined') ? Planes[hex] : null;
@@ -99,7 +101,7 @@
       h.feature.setStyle(new ol.style.Style({
         image: new ol.style.Circle({
           radius: pulse,
-          stroke: new ol.style.Stroke({ color: '#ff00ff', width: 3 }),
+          stroke: new ol.style.Stroke({ color: '#ff00ff', width: 4 }),
           fill: new ol.style.Fill({ color: 'rgba(255,0,255,0.12)' })
         })
       }));
